@@ -7,6 +7,21 @@ on:
     branches: [main]
 
 jobs:
+  golangci:
+    name: lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ./go.mod
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          args: --timeout 20m
+
   ubuntu:
     name: ubuntu-latest
     runs-on: ubuntu-latest

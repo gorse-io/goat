@@ -86,14 +86,14 @@ func generateLine(line internal.Line) string {
 			return unicode.ToUpper(r)
 		}, splits[0])
 		label := splits[1][1:]
-		builder.WriteString(fmt.Sprintf("%s %s\n", instruction, label))
+		fmt.Fprintf(&builder, "%s %s\n", instruction, label)
 	} else if matches := adrpLine.FindStringSubmatch(line.Assembly); matches != nil {
-		builder.WriteString(fmt.Sprintf("	MOVD $%s<>(SB), R%s\n", dataSymbolName(matches[2]), matches[1]))
+		fmt.Fprintf(&builder, "	MOVD $%s<>(SB), R%s\n", dataSymbolName(matches[2]), matches[1])
 	} else if lo12Line.MatchString(line.Assembly) {
 		// The preceding ADRP is rewritten to load the full Go symbol address.
 	} else {
 		builder.WriteString("\t")
-		builder.WriteString(fmt.Sprintf("WORD $0x%v", line.Binary))
+		fmt.Fprintf(&builder, "WORD $0x%v", line.Binary)
 		builder.WriteString("\t// ")
 		builder.WriteString(line.Assembly)
 		builder.WriteString("\n")
@@ -208,14 +208,9 @@ func parseObjectDump(dump string, functions map[string][]internal.Line) error {
 			data := strings.Split(line, ":")[1]
 			data = strings.TrimSpace(data)
 			splits := strings.Split(data, " ")
-			var (
-				binary   string
-				assembly string
-			)
-			for i, s := range splits {
+			var binary string
+			for _, s := range splits {
 				if s == "" || unicode.IsSpace(rune(s[0])) {
-					assembly = strings.Join(splits[i:], " ")
-					assembly = strings.TrimSpace(assembly)
 					break
 				}
 				binary = s
@@ -243,9 +238,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		var argsBuilder strings.Builder
 		for _, param := range function.Parameters {
 			sz := 8
-			if param.Pointer {
-				sz = 8
-			} else {
+			if !param.Pointer {
 				sz = internal.SupportedTypes[param.Type]
 			}
 			if offset%sz != 0 {
@@ -254,9 +247,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			if !param.Pointer && (param.Type == "float" || param.Type == "double") {
 				if fpRegisterCount < len(fpRegisters) {
 					if param.Type == "float" {
-						argsBuilder.WriteString(fmt.Sprintf("\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&argsBuilder, "\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					} else {
-						argsBuilder.WriteString(fmt.Sprintf("\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&argsBuilder, "\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
 				} else {
@@ -265,9 +258,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			} else {
 				if registerCount < len(registers) {
 					if !param.Pointer && param.Type == "_Bool" {
-						argsBuilder.WriteString(fmt.Sprintf("	MOVBU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount]))
+						fmt.Fprintf(&argsBuilder, "	MOVBU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					} else {
-						argsBuilder.WriteString(fmt.Sprintf("	MOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerCount]))
+						fmt.Fprintf(&argsBuilder, "	MOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					}
 					registerCount++
 				} else {
@@ -282,8 +275,8 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		stackOffset := 0
 		if len(stack) > 0 {
 			for _, arg := range stack {
-				argsBuilder.WriteString(fmt.Sprintf("\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset))
-				argsBuilder.WriteString(fmt.Sprintf("\tMOVD R8, %d(RSP)\n", stackOffset))
+				fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
+				fmt.Fprintf(&argsBuilder, "\tMOVD R8, %d(RSP)\n", stackOffset)
 				if arg.Pointer {
 					stackOffset += 8
 				} else {
@@ -299,8 +292,8 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if stackOffset%8 != 0 {
 			stackOffset += 8 - stackOffset%8
 		}
-		builder.WriteString(fmt.Sprintf("\nTEXT ·%v(SB), $%d-%d\n",
-			function.Name, stackOffset, offset+resultSize))
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
+			function.Name, stackOffset, offset+resultSize)
 		builder.WriteString(argsBuilder.String())
 		for _, line := range function.Lines {
 			for _, label := range line.Labels {
@@ -311,13 +304,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":
-						builder.WriteString(fmt.Sprintf("	MOVD R0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "	MOVD R0, result+%d(FP)\n", offset)
 					case "_Bool":
-						builder.WriteString(fmt.Sprintf("	MOVB R0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "	MOVB R0, result+%d(FP)\n", offset)
 					case "double":
-						builder.WriteString(fmt.Sprintf("\tFMOVD F0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "\tFMOVD F0, result+%d(FP)\n", offset)
 					case "float":
-						builder.WriteString(fmt.Sprintf("\tFMOVS F0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "\tFMOVS F0, result+%d(FP)\n", offset)
 					default:
 						return fmt.Errorf("unsupported return type: %v", function.Type)
 					}

@@ -64,7 +64,7 @@ func init() {
 func generateLine(line internal.Line) string {
 	var builder strings.Builder
 	if matches := larlLine.FindStringSubmatch(line.Assembly); matches != nil {
-		builder.WriteString(fmt.Sprintf("	MOVD $%s<>(SB), R%s\n", dataSymbolName(matches[2]), matches[1]))
+		fmt.Fprintf(&builder, "	MOVD $%s<>(SB), R%s\n", dataSymbolName(matches[2]), matches[1])
 		return builder.String()
 	}
 	builder.WriteString("\t")
@@ -72,7 +72,7 @@ func generateLine(line internal.Line) string {
 		if i > 0 {
 			builder.WriteString("\n\t")
 		}
-		builder.WriteString(fmt.Sprintf("BYTE $0x%02x", line.Binary[i]))
+		fmt.Fprintf(&builder, "BYTE $0x%02x", line.Binary[i])
 	}
 	builder.WriteString("\t// ")
 	builder.WriteString(line.Assembly)
@@ -285,17 +285,17 @@ func stackSlotValueOffset(param internal.Parameter) int {
 func emitStoreFromFP(builder *strings.Builder, param internal.Parameter, srcOffset, dstOffset int) {
 	switch {
 	case param.Pointer:
-		builder.WriteString(fmt.Sprintf("\tMOVD %s+%d(FP), R0\n", param.Name, srcOffset))
-		builder.WriteString(fmt.Sprintf("\tMOVD R0, %d(R15)\n", dstOffset))
+		fmt.Fprintf(builder, "\tMOVD %s+%d(FP), R0\n", param.Name, srcOffset)
+		fmt.Fprintf(builder, "\tMOVD R0, %d(R15)\n", dstOffset)
 	case param.Type == "_Bool":
-		builder.WriteString(fmt.Sprintf("\tMOVBZ %s+%d(FP), R0\n", param.Name, srcOffset))
-		builder.WriteString(fmt.Sprintf("\tMOVBZ R0, %d(R15)\n", dstOffset))
+		fmt.Fprintf(builder, "\tMOVBZ %s+%d(FP), R0\n", param.Name, srcOffset)
+		fmt.Fprintf(builder, "\tMOVBZ R0, %d(R15)\n", dstOffset)
 	case param.Type == "float":
-		builder.WriteString(fmt.Sprintf("\tMOVWZ %s+%d(FP), R0\n", param.Name, srcOffset))
-		builder.WriteString(fmt.Sprintf("\tMOVWZ R0, %d(R15)\n", dstOffset))
+		fmt.Fprintf(builder, "\tMOVWZ %s+%d(FP), R0\n", param.Name, srcOffset)
+		fmt.Fprintf(builder, "\tMOVWZ R0, %d(R15)\n", dstOffset)
 	case param.Type == "double" || param.Type == "int64_t" || param.Type == "long":
-		builder.WriteString(fmt.Sprintf("\tMOVD %s+%d(FP), R0\n", param.Name, srcOffset))
-		builder.WriteString(fmt.Sprintf("\tMOVD R0, %d(R15)\n", dstOffset))
+		fmt.Fprintf(builder, "\tMOVD %s+%d(FP), R0\n", param.Name, srcOffset)
+		fmt.Fprintf(builder, "\tMOVD R0, %d(R15)\n", dstOffset)
 	default:
 		_, _ = fmt.Fprintln(os.Stderr, "unsupported stack parameter type:", param.Type)
 		os.Exit(1)
@@ -319,9 +319,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			if !param.Pointer && (param.Type == "double" || param.Type == "float") {
 				if fpRegisterCount < len(fpRegisters) {
 					if param.Type == "double" {
-						body.WriteString(fmt.Sprintf("\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&body, "\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					} else {
-						body.WriteString(fmt.Sprintf("\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&body, "\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
 				} else {
@@ -331,11 +331,11 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				if registerCount < len(registers) {
 					switch {
 					case param.Pointer, param.Type == "double", param.Type == "int64_t", param.Type == "long":
-						body.WriteString(fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerCount]))
+						fmt.Fprintf(&body, "\tMOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					case param.Type == "_Bool":
-						body.WriteString(fmt.Sprintf("\tMOVBZ %s+%d(FP), %s\n", param.Name, offset, registers[registerCount]))
+						fmt.Fprintf(&body, "\tMOVBZ %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					case param.Type == "float":
-						body.WriteString(fmt.Sprintf("\tMOVWZ %s+%d(FP), %s\n", param.Name, offset, registers[registerCount]))
+						fmt.Fprintf(&body, "\tMOVWZ %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					default:
 						return fmt.Errorf("unsupported parameter type: %v", param.Type)
 					}
@@ -353,8 +353,8 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		argSize := resultOffset + resultSize(function.Type)
 
 		frameSize := callerStackAreaSize + len(stack)*8
-		builder.WriteString(fmt.Sprintf("\nTEXT ·%v(SB), $%d-%d\n",
-			function.Name, frameSize, argSize))
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
+			function.Name, frameSize, argSize)
 		builder.WriteString(body.String())
 		if len(stack) > 0 {
 			for i, arg := range stack {
@@ -371,13 +371,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":
-						builder.WriteString(fmt.Sprintf("\tMOVD R2, result+%d(FP)\n", resultOffset))
+						fmt.Fprintf(&builder, "\tMOVD R2, result+%d(FP)\n", resultOffset)
 					case "_Bool":
-						builder.WriteString(fmt.Sprintf("\tMOVBZ R2, result+%d(FP)\n", resultOffset))
+						fmt.Fprintf(&builder, "\tMOVBZ R2, result+%d(FP)\n", resultOffset)
 					case "double":
-						builder.WriteString(fmt.Sprintf("\tFMOVD F0, result+%d(FP)\n", resultOffset))
+						fmt.Fprintf(&builder, "\tFMOVD F0, result+%d(FP)\n", resultOffset)
 					case "float":
-						builder.WriteString(fmt.Sprintf("\tFMOVS F0, result+%d(FP)\n", resultOffset))
+						fmt.Fprintf(&builder, "\tFMOVS F0, result+%d(FP)\n", resultOffset)
 					default:
 						return fmt.Errorf("unsupported return type: %v", function.Type)
 					}

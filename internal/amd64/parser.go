@@ -117,12 +117,12 @@ func generateLine(line internal.Line) string {
 		splits := strings.Split(line.Assembly, ".")
 		op := strings.TrimSpace(splits[0])
 		operand := splits[1]
-		builder.WriteString(fmt.Sprintf("%s %s", strings.ToUpper(op), operand))
+		fmt.Fprintf(&builder, "%s %s", strings.ToUpper(op), operand)
 	} else if matches := leaqRIPLine.FindStringSubmatch(line.Assembly); matches != nil {
-		builder.WriteString(fmt.Sprintf("LEAQ %s<>(SB), %s", dataSymbolName(matches[1]), amd64Register(matches[2])))
+		fmt.Fprintf(&builder, "LEAQ %s<>(SB), %s", dataSymbolName(matches[1]), amd64Register(matches[2]))
 	} else if matches := ripRelativeDataLoadLine.FindStringSubmatch(line.Assembly); matches != nil {
-		builder.WriteString(fmt.Sprintf("%s %s<>(SB), %s",
-			strings.ToUpper(matches[1]), dataSymbolName(matches[2]), amd64Register(matches[3])))
+		fmt.Fprintf(&builder, "%s %s<>(SB), %s",
+			strings.ToUpper(matches[1]), dataSymbolName(matches[2]), amd64Register(matches[3]))
 	} else {
 		pos := 0
 		for pos < len(line.Binary) {
@@ -130,19 +130,19 @@ func generateLine(line internal.Line) string {
 				builder.WriteString("; ")
 			}
 			if len(line.Binary)-pos >= 8 {
-				builder.WriteString(fmt.Sprintf("QUAD $0x%02x%02x%02x%02x%02x%02x%02x%02x",
+				fmt.Fprintf(&builder, "QUAD $0x%02x%02x%02x%02x%02x%02x%02x%02x",
 					line.Binary[pos+7], line.Binary[pos+6], line.Binary[pos+5], line.Binary[pos+4],
-					line.Binary[pos+3], line.Binary[pos+2], line.Binary[pos+1], line.Binary[pos]))
+					line.Binary[pos+3], line.Binary[pos+2], line.Binary[pos+1], line.Binary[pos])
 				pos += 8
 			} else if len(line.Binary)-pos >= 4 {
-				builder.WriteString(fmt.Sprintf("LONG $0x%02x%02x%02x%02x",
-					line.Binary[pos+3], line.Binary[pos+2], line.Binary[pos+1], line.Binary[pos]))
+				fmt.Fprintf(&builder, "LONG $0x%02x%02x%02x%02x",
+					line.Binary[pos+3], line.Binary[pos+2], line.Binary[pos+1], line.Binary[pos])
 				pos += 4
 			} else if len(line.Binary)-pos >= 2 {
-				builder.WriteString(fmt.Sprintf("WORD $0x%02x%02x", line.Binary[pos+1], line.Binary[pos]))
+				fmt.Fprintf(&builder, "WORD $0x%02x%02x", line.Binary[pos+1], line.Binary[pos])
 				pos += 2
 			} else {
-				builder.WriteString(fmt.Sprintf("BYTE $0x%02x", line.Binary[pos]))
+				fmt.Fprintf(&builder, "BYTE $0x%02x", line.Binary[pos])
 				pos += 1
 			}
 		}
@@ -319,9 +319,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		var stack []internal.StackParameter
 		for _, param := range function.Parameters {
 			sz := 8
-			if param.Pointer {
-				sz = 8
-			} else {
+			if !param.Pointer {
 				sz = internal.SupportedTypes[param.Type]
 			}
 			if offset%sz != 0 {
@@ -330,9 +328,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			if !param.Pointer && (param.Type == "double" || param.Type == "float") {
 				if xmmRegisterIndex < len(xmmRegisters) {
 					if param.Type == "double" {
-						body.WriteString(fmt.Sprintf("	MOVSD %s+%d(FP), %s\n", param.Name, offset, xmmRegisters[xmmRegisterIndex]))
+						fmt.Fprintf(&body, "	MOVSD %s+%d(FP), %s\n", param.Name, offset, xmmRegisters[xmmRegisterIndex])
 					} else {
-						body.WriteString(fmt.Sprintf("	MOVSS %s+%d(FP), %s\n", param.Name, offset, xmmRegisters[xmmRegisterIndex]))
+						fmt.Fprintf(&body, "	MOVSS %s+%d(FP), %s\n", param.Name, offset, xmmRegisters[xmmRegisterIndex])
 					}
 					xmmRegisterIndex++
 				} else {
@@ -341,9 +339,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			} else {
 				if registerIndex < len(registers) {
 					if !param.Pointer && param.Type == "_Bool" {
-						body.WriteString(fmt.Sprintf("	MOVB %s+%d(FP), %s\n", param.Name, offset, registers[registerIndex]))
+						fmt.Fprintf(&body, "	MOVB %s+%d(FP), %s\n", param.Name, offset, registers[registerIndex])
 					} else {
-						body.WriteString(fmt.Sprintf("	MOVQ %s+%d(FP), %s\n", param.Name, offset, registers[registerIndex]))
+						fmt.Fprintf(&body, "	MOVQ %s+%d(FP), %s\n", param.Name, offset, registers[registerIndex])
 					}
 					registerIndex++
 				} else {
@@ -355,12 +353,12 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if offset%8 != 0 {
 			offset += 8 - offset%8
 		}
-		builder.WriteString(fmt.Sprintf("\nTEXT ·%v(SB), $0-%d\n",
-			function.Name, offset+internal.SupportedTypes[function.Type]))
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $0-%d\n",
+			function.Name, offset+internal.SupportedTypes[function.Type])
 		builder.WriteString(body.String())
 		if len(stack) > 0 {
 			for _, arg := range slices.Backward(stack) {
-				builder.WriteString(fmt.Sprintf("\tPUSHQ %s+%d(FP)\n", arg.Name, arg.FPOffset))
+				fmt.Fprintf(&builder, "\tPUSHQ %s+%d(FP)\n", arg.Name, arg.FPOffset)
 			}
 			builder.WriteString("\tPUSHQ $0\n")
 		}
@@ -378,13 +376,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":
-						builder.WriteString(fmt.Sprintf("	MOVQ AX, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "	MOVQ AX, result+%d(FP)\n", offset)
 					case "_Bool":
-						builder.WriteString(fmt.Sprintf("	MOVB AX, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "	MOVB AX, result+%d(FP)\n", offset)
 					case "double":
-						builder.WriteString(fmt.Sprintf("\tMOVSD X0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "\tMOVSD X0, result+%d(FP)\n", offset)
 					case "float":
-						builder.WriteString(fmt.Sprintf("\tMOVSS X0, result+%d(FP)\n", offset))
+						fmt.Fprintf(&builder, "\tMOVSS X0, result+%d(FP)\n", offset)
 					default:
 						return fmt.Errorf("unsupported return type: %v", function.Type)
 					}

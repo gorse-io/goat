@@ -174,10 +174,10 @@ func GenerateDataSymbols(symbols []DataSymbol, byteOrder binary.ByteOrder) strin
 					value |= uint64(symbol.Data[offset+i]) << (8 * i)
 				}
 			}
-			builder.WriteString(fmt.Sprintf("DATA %s<>+0x%03x(SB)/%d, $0x%0*x\n", symbol.Name, offset, size, size*2, value))
+			fmt.Fprintf(&builder, "DATA %s<>+0x%03x(SB)/%d, $0x%0*x\n", symbol.Name, offset, size, size*2, value)
 			offset += size
 		}
-		builder.WriteString(fmt.Sprintf("GLOBL %s<>(SB), 8, $%d\n\n", symbol.Name, len(symbol.Data)))
+		fmt.Fprintf(&builder, "GLOBL %s<>(SB), 8, $%d\n\n", symbol.Name, len(symbol.Data))
 	}
 	return builder.String()
 }
