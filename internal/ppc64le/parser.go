@@ -70,8 +70,8 @@ func init() {
 
 func generateLine(line internal.Line) string {
 	var builder strings.Builder
-	builder.WriteString(fmt.Sprintf("\tWORD $0x%02x%02x%02x%02x",
-		line.Binary[3], line.Binary[2], line.Binary[1], line.Binary[0]))
+	fmt.Fprintf(&builder, "\tWORD $0x%02x%02x%02x%02x",
+		line.Binary[3], line.Binary[2], line.Binary[1], line.Binary[0])
 	builder.WriteString("\t// ")
 	builder.WriteString(line.Assembly)
 	builder.WriteByte('\n')
@@ -483,9 +483,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			if !param.Pointer && (param.Type == "double" || param.Type == "float") {
 				if registerSlot < len(registers) && fpRegisterCount < len(fpRegisters) {
 					if param.Type == "double" {
-						body.WriteString(fmt.Sprintf("\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&body, "\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					} else {
-						body.WriteString(fmt.Sprintf("\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount]))
+						fmt.Fprintf(&body, "\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
 				} else if registerSlot >= len(registers) {
@@ -494,9 +494,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			} else {
 				if registerSlot < len(registers) {
 					if !param.Pointer && param.Type == "_Bool" {
-						body.WriteString(fmt.Sprintf("\tMOVBZ %s+%d(FP), %s\n", param.Name, offset, registers[registerSlot]))
+						fmt.Fprintf(&body, "\tMOVBZ %s+%d(FP), %s\n", param.Name, offset, registers[registerSlot])
 					} else {
-						body.WriteString(fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerSlot]))
+						fmt.Fprintf(&body, "\tMOVD %s+%d(FP), %s\n", param.Name, offset, registers[registerSlot])
 					}
 				} else {
 					overflowParams = append(overflowParams, overflowParam{offset: offset, slot: registerSlot, param: param})
@@ -519,13 +519,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		returnLabel := fmt.Sprintf("%s_return", function.Name)
 		overflowOffsetMap := make(map[int]overflowParam)
 
-		builder.WriteString(fmt.Sprintf("\nTEXT ·%v(SB), 4, $%d-%d\n", function.Name, frameSize, argSize))
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), 4, $%d-%d\n", function.Name, frameSize, argSize)
 		builder.WriteString(body.String())
 		for _, overflow := range overflowParams {
 			originalOffset := 96 + (overflow.slot-len(registers))*8
 			overflowOffsetMap[originalOffset] = overflow
 		}
-		builder.WriteString(fmt.Sprintf("\tMOVD $·%s(SB), R12\n", function.Name))
+		fmt.Fprintf(&builder, "\tMOVD $·%s(SB), R12\n", function.Name)
 		for i := 0; i < len(function.Lines); i++ {
 			line := function.Lines[i]
 			if line.Assembly == "" {
@@ -535,7 +535,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				builder.WriteString(rewritten)
 				i += skip
 			} else if branch, ok := returnBranch(line.Assembly); ok {
-				builder.WriteString(fmt.Sprintf("\t%s %s\n", branch, returnLabel))
+				fmt.Fprintf(&builder, "\t%s %s\n", branch, returnLabel)
 			} else if rewritten, ok := rewriteOverflowLoad(line, overflowOffsetMap, replacement, hasReplacement); ok {
 				builder.WriteString(rewritten)
 			} else if rewritten, ok := rewriteStackSpill(line.Assembly, frameSize, replacement, hasReplacement); ok {
@@ -557,13 +557,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if function.Type != "void" {
 			switch function.Type {
 			case "int64_t", "long":
-				builder.WriteString(fmt.Sprintf("\tMOVD R3, result+%d(FP)\n", resultOffset))
+				fmt.Fprintf(&builder, "\tMOVD R3, result+%d(FP)\n", resultOffset)
 			case "_Bool":
-				builder.WriteString(fmt.Sprintf("\tMOVB R3, result+%d(FP)\n", resultOffset))
+				fmt.Fprintf(&builder, "\tMOVB R3, result+%d(FP)\n", resultOffset)
 			case "double":
-				builder.WriteString(fmt.Sprintf("\tFMOVD F1, result+%d(FP)\n", resultOffset))
+				fmt.Fprintf(&builder, "\tFMOVD F1, result+%d(FP)\n", resultOffset)
 			case "float":
-				builder.WriteString(fmt.Sprintf("\tFMOVS F1, result+%d(FP)\n", resultOffset))
+				fmt.Fprintf(&builder, "\tFMOVS F1, result+%d(FP)\n", resultOffset)
 			default:
 				return fmt.Errorf("unsupported return type: %v", function.Type)
 			}
