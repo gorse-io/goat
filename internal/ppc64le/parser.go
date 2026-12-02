@@ -34,7 +34,7 @@ var (
 	codeLine         = regexp.MustCompile(`^\s+\w+.+$`)
 	stackRefLine     = regexp.MustCompile(`-(\d+)\(([rR]?1)\)`)
 	stackMoveLine    = regexp.MustCompile(`^(std|ld|stw|lwz)\s+r(\d+),(-\d+)\(r1\)$`)
-	overflowLoadLine = regexp.MustCompile(`^ld\s+r(\d+),(\d+)\(r1\)$`)
+	overflowLoadLine = regexp.MustCompile(`^(ld|lbz|lwz|lfs|lfd)\s+([rf])(\d+),(\d+)\(r1\)$`)
 	registerLine     = regexp.MustCompile(`\br(\d+)\b`)
 	tocHighLine      = regexp.MustCompile(`^addis\s+r?(\d+),r?2,([.A-Za-z_][.A-Za-z0-9_]*)([+-]\d+)?@toc@ha$`)
 	tocLowLine       = regexp.MustCompile(`^addi\s+r?(\d+),r?(\d+),([.A-Za-z_][.A-Za-z0-9_]*)([+-]\d+)?@toc@l$`)
@@ -414,27 +414,41 @@ func rewriteReservedRegister(line internal.Line, replacement int) (internal.Line
 
 func rewriteOverflowLoad(line internal.Line, offsetMap map[int]overflowParam, replacement int, hasReplacement bool) (string, bool) {
 	match := overflowLoadLine.FindStringSubmatch(strings.ToLower(strings.TrimSpace(line.Assembly)))
-	if len(match) != 3 {
+	if len(match) != 5 {
 		return "", false
 	}
 	oldOffset := 0
-	if _, err := fmt.Sscanf(match[2], "%d", &oldOffset); err != nil {
+	if _, err := fmt.Sscanf(match[4], "%d", &oldOffset); err != nil {
 		return "", false
 	}
 	overflow, ok := offsetMap[oldOffset]
 	if !ok {
 		return "", false
 	}
-	reg := mappedRegisterName(match[1], replacement, hasReplacement)
-	switch overflow.param.Type {
-	case "_Bool":
+	var reg string
+	if match[2] == "f" {
+		reg = "F" + match[3]
+	} else {
+		reg = mappedRegisterName(match[3], replacement, hasReplacement)
+	}
+	switch {
+	case overflow.param.Pointer:
+		return fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
+	case overflow.param.Type == "_Bool":
 		return fmt.Sprintf("\tMOVBZ %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
-	case "int64_t", "long":
+	case overflow.param.Type == "float":
+		if match[2] == "f" {
+			return fmt.Sprintf("\tFMOVS %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
+		}
+		return fmt.Sprintf("\tMOVWZ %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
+	case overflow.param.Type == "double":
+		if match[2] == "f" {
+			return fmt.Sprintf("\tFMOVD %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
+		}
+		return fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
+	case overflow.param.Type == "int64_t" || overflow.param.Type == "long":
 		return fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
 	default:
-		if overflow.param.Pointer {
-			return fmt.Sprintf("\tMOVD %s+%d(FP), %s\n", overflow.param.Name, overflow.offset, reg), true
-		}
 		return "", false
 	}
 }
@@ -481,14 +495,14 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				offset += sz - offset%sz
 			}
 			if !param.Pointer && (param.Type == "double" || param.Type == "float") {
-				if registerSlot < len(registers) && fpRegisterCount < len(fpRegisters) {
+				if fpRegisterCount < len(fpRegisters) {
 					if param.Type == "double" {
 						fmt.Fprintf(&body, "\tFMOVD %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					} else {
 						fmt.Fprintf(&body, "\tFMOVS %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
-				} else if registerSlot >= len(registers) {
+				} else {
 					overflowParams = append(overflowParams, overflowParam{offset: offset, slot: registerSlot, param: param})
 				}
 			} else {

@@ -133,3 +133,11 @@ func TestFlightRecorder(t *testing.T) {
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
 }
+
+func TestStackBoolLong(t *testing.T) {
+	assert.Equal(t, int64(1136), stack_bool_long(1, 2, 3, 4, 5, 6, 7, 8, true, 1000))
+}
+
+func TestStackFloatFloat(t *testing.T) {
+	assert.Equal(t, float32(55), stack_float_float(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+}

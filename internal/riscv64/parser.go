@@ -292,13 +292,21 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 						fmt.Fprintf(&body, "	MOVF %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
+				} else if registerCount < len(registers) {
+					// RISC-V LP64D ABI passes floating-point arguments in GPRs once FPRs are exhausted.
+					if param.Type == "double" {
+						fmt.Fprintf(&body, "	MOV %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					} else {
+						fmt.Fprintf(&body, "	MOVWU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					}
+					registerCount++
 				} else {
 					stack = append(stack, internal.StackParameter{FPOffset: offset, Parameter: param})
 				}
 			} else {
 				if registerCount < len(registers) {
 					if !param.Pointer && param.Type == "_Bool" {
-						fmt.Fprintf(&body, "	MOVB %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+						fmt.Fprintf(&body, "	MOVBU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					} else {
 						fmt.Fprintf(&body, "	MOV %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
 					}
@@ -317,26 +325,26 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		builder.WriteString(body.String())
 		frameSize := 0
 		if len(stack) > 0 {
-			for _, arg := range stack {
-				if arg.Pointer {
-					frameSize += 8
-				} else {
-					frameSize += internal.SupportedTypes[arg.Type]
-				}
+			frameSize = len(stack) * 8
+			if frameSize%16 != 0 {
+				frameSize += 16 - frameSize%16
 			}
 			stackoffset := 0
 			for i, arg := range stack {
 				if i > 0 {
 					fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
 				}
-				fmt.Fprintf(&builder, "	MOV %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
-				fmt.Fprintf(&builder, "	ADDI -%d, SP, SP\n", frameSize)
-				fmt.Fprintf(&builder, "	MOV T0, %d(SP)\n", stackoffset)
-				if arg.Pointer {
-					stackoffset += 8
-				} else {
-					stackoffset += internal.SupportedTypes[arg.Type]
+				switch {
+				case !arg.Pointer && arg.Type == "_Bool":
+					fmt.Fprintf(&builder, "\tMOVBU %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
+				case !arg.Pointer && arg.Type == "float":
+					fmt.Fprintf(&builder, "\tMOVWU %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
+				default:
+					fmt.Fprintf(&builder, "\tMOV %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
 				}
+				fmt.Fprintf(&builder, "\tADDI -%d, SP, SP\n", frameSize)
+				fmt.Fprintf(&builder, "\tMOV T0, %d(SP)\n", stackoffset)
+				stackoffset += 8
 			}
 		}
 		for _, line := range function.Lines {

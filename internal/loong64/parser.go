@@ -365,6 +365,14 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 						fmt.Fprintf(&builder, "\tMOVF %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
+				} else if registerCount < len(registers) {
+					// LoongArch LP64D ABI passes floating-point arguments in GPRs once FPRs are exhausted.
+					if param.Type == "double" {
+						fmt.Fprintf(&builder, "\tMOVV %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					} else {
+						fmt.Fprintf(&builder, "\tMOVWU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					}
+					registerCount++
 				} else {
 					stack = append(stack, internal.StackParameter{FPOffset: offset, Parameter: param})
 				}
@@ -387,26 +395,26 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 		frameSize := 0
 		if len(stack) > 0 {
-			for _, arg := range stack {
-				if arg.Pointer {
-					frameSize += 8
-				} else {
-					frameSize += internal.SupportedTypes[arg.Type]
-				}
+			frameSize = len(stack) * 8
+			if frameSize%16 != 0 {
+				frameSize += 16 - frameSize%16
 			}
 			stackoffset := 0
 			for i, arg := range stack {
 				if i > 0 {
 					fmt.Fprintf(&builder, "\tADDV $%d, R3\n", frameSize)
 				}
-				fmt.Fprintf(&builder, "	MOVV %s+%d(FP), R12\n", arg.Name, arg.FPOffset)
-				fmt.Fprintf(&builder, "	ADDV $-%d, R3\n", frameSize)
-				fmt.Fprintf(&builder, "	MOVV R12, (%d)(R3)\n", stackoffset)
-				if arg.Pointer {
-					stackoffset += 8
-				} else {
-					stackoffset += internal.SupportedTypes[arg.Type]
+				switch {
+				case !arg.Pointer && arg.Type == "_Bool":
+					fmt.Fprintf(&builder, "\tMOVBU %s+%d(FP), R12\n", arg.Name, arg.FPOffset)
+				case !arg.Pointer && arg.Type == "float":
+					fmt.Fprintf(&builder, "\tMOVWU %s+%d(FP), R12\n", arg.Name, arg.FPOffset)
+				default:
+					fmt.Fprintf(&builder, "\tMOVV %s+%d(FP), R12\n", arg.Name, arg.FPOffset)
 				}
+				fmt.Fprintf(&builder, "\tADDV $-%d, R3\n", frameSize)
+				fmt.Fprintf(&builder, "\tMOVV R12, (%d)(R3)\n", stackoffset)
+				stackoffset += 8
 			}
 		}
 		for _, line := range function.Lines {
