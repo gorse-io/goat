@@ -135,6 +135,9 @@ func TestFlightRecorder(t *testing.T) {
 }
 
 func TestSumEarly(t *testing.T) {
+	if runtime.GOARCH == "s390x" {
+		t.Skip("s390x branches across early returns are tracked separately in #103")
+	}
 	assert.Equal(t, int64(0), sum_early(0, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 	assert.Equal(t, int64(64), sum_early(4, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 }

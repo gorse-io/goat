@@ -362,35 +362,45 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			}
 			builder.WriteString("\tPUSHQ $0\n")
 		}
-		for _, line := range function.Lines {
+		returnLabel := fmt.Sprintf("%s_return", function.Name)
+		hasReturn := false
+		for i, line := range function.Lines {
 			for _, label := range line.Labels {
 				builder.WriteString(label)
 				builder.WriteString(":\n")
 			}
 			if line.Assembly == "retq" {
-				if len(stack) > 0 {
-					for range len(stack) + 1 {
-						builder.WriteString("\tPOPQ DI\n")
-					}
+				hasReturn = true
+				if i < len(function.Lines)-1 {
+					fmt.Fprintf(&builder, "\tJMP %s\n", returnLabel)
 				}
-				if function.Type != "void" {
-					switch function.Type {
-					case "int64_t", "long":
-						fmt.Fprintf(&builder, "	MOVQ AX, result+%d(FP)\n", offset)
-					case "_Bool":
-						fmt.Fprintf(&builder, "	MOVB AX, result+%d(FP)\n", offset)
-					case "double":
-						fmt.Fprintf(&builder, "\tMOVSD X0, result+%d(FP)\n", offset)
-					case "float":
-						fmt.Fprintf(&builder, "\tMOVSS X0, result+%d(FP)\n", offset)
-					default:
-						return fmt.Errorf("unsupported return type: %v", function.Type)
-					}
-				}
-				builder.WriteString("\tRET\n")
 			} else {
 				builder.WriteString(generateLine(line))
 			}
+		}
+		if hasReturn {
+			builder.WriteString(returnLabel)
+			builder.WriteString(":\n")
+			if len(stack) > 0 {
+				for range len(stack) + 1 {
+					builder.WriteString("\tPOPQ DI\n")
+				}
+			}
+			if function.Type != "void" {
+				switch function.Type {
+				case "int64_t", "long":
+					fmt.Fprintf(&builder, "	MOVQ AX, result+%d(FP)\n", offset)
+				case "_Bool":
+					fmt.Fprintf(&builder, "	MOVB AX, result+%d(FP)\n", offset)
+				case "double":
+					fmt.Fprintf(&builder, "\tMOVSD X0, result+%d(FP)\n", offset)
+				case "float":
+					fmt.Fprintf(&builder, "\tMOVSS X0, result+%d(FP)\n", offset)
+				default:
+					return fmt.Errorf("unsupported return type: %v", function.Type)
+				}
+			}
+			builder.WriteString("\tRET\n")
 		}
 	}
 
