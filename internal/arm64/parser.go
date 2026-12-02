@@ -275,13 +275,16 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		stackOffset := 0
 		if len(stack) > 0 {
 			for _, arg := range stack {
-				fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
-				fmt.Fprintf(&argsBuilder, "\tMOVD R8, %d(RSP)\n", stackOffset)
-				if arg.Pointer {
-					stackOffset += 8
-				} else {
-					stackOffset += internal.SupportedTypes[arg.Type]
+				switch {
+				case !arg.Pointer && arg.Type == "_Bool":
+					fmt.Fprintf(&argsBuilder, "\tMOVBU %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
+				case !arg.Pointer && arg.Type == "float":
+					fmt.Fprintf(&argsBuilder, "\tMOVWU %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
+				default:
+					fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
 				}
+				fmt.Fprintf(&argsBuilder, "\tMOVD R8, %d(RSP)\n", stackOffset)
+				stackOffset += 8
 			}
 		}
 		// Reserve a nonzero frame when the function body uses SP so the Go assembler
