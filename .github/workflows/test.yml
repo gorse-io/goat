@@ -7,6 +7,17 @@ on:
     branches: [main]
 
 jobs:
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and exercise the packaged translator
+        run: |
+          mkdir "$RUNNER_TEMP/goat-src"
+          git archive HEAD | tar x -C "$RUNNER_TEMP/goat-src"
+          docker run --rm -v "$RUNNER_TEMP/goat-src:/src:ro" -w /src nixos/nix:2.34.3 \
+            nix --extra-experimental-features 'nix-command flakes' flake check path:/src --no-update-lock-file -L
+
   golangci:
     name: lint
     runs-on: ubuntu-latest
