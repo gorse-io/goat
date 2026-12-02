@@ -25,6 +25,7 @@ type Target struct {
 	Prologue           string
 	ClangOptions       []string
 	ParseAssembly      func(string) (map[string][]Line, map[string]int, error)
+	PreprocessAssembly func(string) error
 	ParseObjectDump    func(string, map[string][]Line) error
 	GenerateGoAssembly func(string, string, string, []Function) error
 }

@@ -162,6 +162,16 @@ func translateBranch(asm string) (string, bool) {
 			return "", false
 		}
 		return fmt.Sprintf("%s %s, %s, %s", strings.ToUpper(mnemonic), register(operands[0]), register(operands[1]), label(operands[2])), true
+	case "bceqz":
+		if len(operands) != 2 || !strings.HasPrefix(operands[0], "$fcc") {
+			return "", false
+		}
+		return fmt.Sprintf("BFPF %s, %s", strings.ToUpper(strings.TrimPrefix(operands[0], "$")), label(operands[1])), true
+	case "bcnez":
+		if len(operands) != 2 || !strings.HasPrefix(operands[0], "$fcc") {
+			return "", false
+		}
+		return fmt.Sprintf("BFPT %s, %s", strings.ToUpper(strings.TrimPrefix(operands[0], "$")), label(operands[1])), true
 	default:
 		return "", false
 	}
