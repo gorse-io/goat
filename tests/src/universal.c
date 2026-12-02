@@ -187,3 +187,15 @@ long base64_encode(const unsigned char *src, long n, char *dst)
 
     return j;
 }
+
+long stack_bool_long(long a1, long a2, long a3, long a4, long a5,
+                     long a6, long a7, long a8, _Bool b, long c)
+{
+    return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + (b ? 100 : 0) + c;
+}
+
+float stack_float_float(float f1, float f2, float f3, float f4, float f5,
+                        float f6, float f7, float f8, float f9, float f10)
+{
+    return f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10;
+}
