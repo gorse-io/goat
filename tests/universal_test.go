@@ -2,8 +2,11 @@ package tests
 
 import (
 	"encoding/base64"
+	"os"
+	"regexp"
 	"runtime"
 	"runtime/trace"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -132,4 +135,26 @@ func TestFlightRecorder(t *testing.T) {
 	defer fr.Stop()
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
+}
+
+func TestS390xPreservesGRegister(t *testing.T) {
+	input := make([]int64, 28)
+	for i := range input {
+		input[i] = int64(i + 1)
+	}
+	_ = register_pressure(unsafe.Pointer(&input[0]))
+	if runtime.GOARCH != "s390x" {
+		return
+	}
+	asm, err := os.ReadFile("o3.s")
+	assert.NoError(t, err)
+	text := string(asm)
+	start := strings.Index(text, "TEXT ·register_pressure(")
+	assert.NotEqual(t, -1, start)
+	fnAsm := text[start:]
+	if next := strings.Index(fnAsm[1:], "\nTEXT "); next != -1 {
+		fnAsm = fnAsm[:next+1]
+	}
+	gReg := regexp.MustCompile(`%r13\b`)
+	assert.False(t, gReg.MatchString(fnAsm), "s390x generated assembly must not use %r13 (Go's g register)")
 }
