@@ -19,3 +19,17 @@ float indirect_jump(const float *lhs, const float *rhs, long size)
     }
     return result;
 }
+
+long early_ret_cbz(const long *p, long n)
+{
+    if (n == 0)
+    {
+        return 42;
+    }
+    volatile long s = 0;
+    for (long i = 0; i < n; i++)
+    {
+        s += p[i];
+    }
+    return s;
+}
