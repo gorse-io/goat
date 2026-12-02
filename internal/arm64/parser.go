@@ -166,10 +166,10 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			labelName = strings.Split(line, ":")[0]
 			labelName = labelName[1:]
 			lines := functions[functionName]
-			if len(lines) == 1 || lines[len(lines)-1].Assembly != "" {
-				functions[functionName] = append(functions[functionName], internal.Line{Labels: []string{labelName}})
-			} else {
+			if len(lines) > 0 && lines[len(lines)-1].Assembly == "" {
 				lines[len(lines)-1].Labels = append(lines[len(lines)-1].Labels, labelName)
+			} else {
+				functions[functionName] = append(functions[functionName], internal.Line{Labels: []string{labelName}})
 			}
 		} else if codeLine.MatchString(line) {
 			asm, _, _ := strings.Cut(line, "//")
