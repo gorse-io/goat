@@ -42,7 +42,7 @@ var (
 	larlLine        = regexp.MustCompile(`^larl\s+%r([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
 	r13Ref          = regexp.MustCompile(`%r13\b`)
 	gprRef          = regexp.MustCompile(`%r([0-9]+)\b`)
-	stmgLmgLine     = regexp.MustCompile(`^(stmg|lmg)\s+%r([0-9]+),\s*%r([0-9]+),\s*(-?[0-9]+)\(%r15\)$`)
+	stmgLmgLine     = regexp.MustCompile(`^(stmg|lmg)\s+%r([0-9]+),\s*%r([0-9]+),\s*(-?[0-9]+)\(%r([0-9]+)\)$`)
 	branchTargetRef = regexp.MustCompile(`^(.+,\s*)(\.[A-Za-z0-9_.$]+)$`)
 
 	// s390x even-odd register pair instructions where naming %r12 implicitly clobbers %r13.
@@ -155,16 +155,18 @@ func preprocessAssembly(path string) error {
 			startReg, err1 := strconv.Atoi(m[2])
 			endReg, err2 := strconv.Atoi(m[3])
 			disp, err3 := strconv.Atoi(m[4])
-			if err1 == nil && err2 == nil && err3 == nil && startReg <= 13 && endReg >= 13 {
+			baseReg, err4 := strconv.Atoi(m[5])
+			if err1 == nil && err2 == nil && err3 == nil && err4 == nil && startReg <= 13 && endReg >= 13 {
+				var leftInst, rightInst string
 				if startReg <= 12 {
 					if startReg == 12 {
 						singleOp := "stg"
 						if op == "lmg" {
 							singleOp = "lg"
 						}
-						out = append(out, fmt.Sprintf("\t%s\t%%r12, %d(%%r15)", singleOp, disp))
+						leftInst = fmt.Sprintf("\t%s\t%%r12, %d(%%r%d)", singleOp, disp, baseReg)
 					} else {
-						out = append(out, fmt.Sprintf("\t%s\t%%r%d, %%r12, %d(%%r15)", op, startReg, disp))
+						leftInst = fmt.Sprintf("\t%s\t%%r%d, %%r12, %d(%%r%d)", op, startReg, disp, baseReg)
 					}
 				}
 				if endReg >= 14 {
@@ -174,9 +176,26 @@ func preprocessAssembly(path string) error {
 						if op == "lmg" {
 							singleOp = "lg"
 						}
-						out = append(out, fmt.Sprintf("\t%s\t%%r14, %d(%%r15)", singleOp, rightDisp))
+						rightInst = fmt.Sprintf("\t%s\t%%r14, %d(%%r%d)", singleOp, rightDisp, baseReg)
 					} else {
-						out = append(out, fmt.Sprintf("\t%s\t%%r14, %%r%d, %d(%%r15)", op, endReg, rightDisp))
+						rightInst = fmt.Sprintf("\t%s\t%%r14, %%r%d, %d(%%r%d)", op, endReg, rightDisp, baseReg)
+					}
+				}
+				// For lmg, restore the half containing baseReg last so baseReg remains valid
+				// when executing the other half.
+				if op == "lmg" && baseReg >= startReg && baseReg <= 12 {
+					if rightInst != "" {
+						out = append(out, rightInst)
+					}
+					if leftInst != "" {
+						out = append(out, leftInst)
+					}
+				} else {
+					if leftInst != "" {
+						out = append(out, leftInst)
+					}
+					if rightInst != "" {
+						out = append(out, rightInst)
 					}
 				}
 				continue
