@@ -358,7 +358,16 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		builder.WriteString(body.String())
 		if len(stack) > 0 {
 			for _, arg := range slices.Backward(stack) {
-				fmt.Fprintf(&builder, "\tPUSHQ %s+%d(FP)\n", arg.Name, arg.FPOffset)
+				switch {
+				case !arg.Pointer && arg.Type == "_Bool":
+					fmt.Fprintf(&builder, "\tMOVBLZX %s+%d(FP), R10\n", arg.Name, arg.FPOffset)
+					builder.WriteString("\tPUSHQ R10\n")
+				case !arg.Pointer && arg.Type == "float":
+					fmt.Fprintf(&builder, "\tMOVL %s+%d(FP), R10\n", arg.Name, arg.FPOffset)
+					builder.WriteString("\tPUSHQ R10\n")
+				default:
+					fmt.Fprintf(&builder, "\tPUSHQ %s+%d(FP)\n", arg.Name, arg.FPOffset)
+				}
 			}
 			builder.WriteString("\tPUSHQ $0\n")
 		}
