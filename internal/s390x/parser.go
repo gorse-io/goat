@@ -37,13 +37,33 @@ var (
 	labelLine     = regexp.MustCompile(`^\.\w+_\d+:.*$`)
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 
-	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	larlLine   = regexp.MustCompile(`^larl\s+%r([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	symbolLine      = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine        = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	larlLine        = regexp.MustCompile(`^larl\s+%r([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	r13Ref          = regexp.MustCompile(`%r13\b`)
+	gprRef          = regexp.MustCompile(`%r([0-9]+)\b`)
+	stmgLmgLine     = regexp.MustCompile(`^(stmg|lmg)\s+%r([0-9]+),\s*%r([0-9]+),\s*(-?[0-9]+)\(%r15\)$`)
+	branchTargetRef = regexp.MustCompile(`^(.+,\s*)(\.[A-Za-z0-9_.$]+)$`)
+
+	// s390x even-odd register pair instructions where naming %r12 implicitly clobbers %r13.
+	evenOddPairMnemonics = map[string]bool{
+		"mlg": true, "mlgr": true, "dlg": true, "dlgr": true,
+		"dsg": true, "dsgr": true, "dl": true, "dlr": true,
+		"mr": true, "m": true, "d": true, "dr": true,
+		"sldl": true, "srdl": true, "slda": true, "srda": true,
+		"cds": true, "cdsg": true, "cdsy": true,
+	}
 
 	registers   = []string{"R2", "R3", "R4", "R5", "R6"}
 	fpRegisters = []string{"F0", "F2", "F4", "F6"}
 	dataSymbols []internal.DataSymbol
+)
+
+const (
+	// Unused slots inside the 160-byte s390x register save area (0(%r15) holds Go's LR,
+	// 48..127(%r15) holds stmg/lmg r6..r15).
+	r13SpillSlotOffset = 16
+	r13TmpSlotOffset   = 24
 )
 
 func dataSymbolName(name string) string {
@@ -55,10 +75,159 @@ func init() {
 		GOARCH:             "s390x",
 		BuildTags:          "//go:build !noasm && s390x\n",
 		ClangTriple:        "s390x-linux-gnu",
+		PreprocessAssembly: preprocessAssembly,
 		ParseAssembly:      parseAssembly,
 		ParseObjectDump:    parseObjectDump,
 		GenerateGoAssembly: generateGoAssembly,
 	})
+}
+
+func stripAsmComment(line string) string {
+	cleaned, _, _ := strings.Cut(line, "#")
+	cleaned, _, _ = strings.Cut(cleaned, "//")
+	return strings.TrimSpace(cleaned)
+}
+
+func chooseScratchRegister(inst string) (string, error) {
+	used := make(map[int]bool)
+	for _, match := range gprRef.FindAllStringSubmatch(inst, -1) {
+		if n, err := strconv.Atoi(match[1]); err == nil {
+			used[n] = true
+		}
+	}
+	// Avoid %r0 (cannot be used as a base/index register), %r13 (g), %r14 (LR), %r15 (SP).
+	for _, cand := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12} {
+		if !used[cand] {
+			return fmt.Sprintf("%%r%d", cand), nil
+		}
+	}
+	return "", fmt.Errorf("no free scratch register available to rewrite s390x %%r13 instruction: %s", inst)
+}
+
+func isBranchMnemonic(mnemonic string) bool {
+	if strings.HasPrefix(mnemonic, "j") || strings.HasPrefix(mnemonic, "br") {
+		return true
+	}
+	// Compare-and-branch instructions (e.g. cij, cgij, crj, cgrj, clij, clgij, clrj, clgrj).
+	return strings.HasPrefix(mnemonic, "c") && strings.HasSuffix(mnemonic, "j")
+}
+
+// preprocessAssembly rewrites Clang-generated s390x assembly so Go's g register (%r13)
+// is never modified or saved/restored.
+func preprocessAssembly(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	var out []string
+	labelCounter := 0
+	inDataSection := false
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ".section") {
+			inDataSection = strings.Contains(trimmed, ".rodata") || strings.Contains(trimmed, ".data") || strings.Contains(trimmed, ".sdata")
+		} else if trimmed == ".text" {
+			inDataSection = false
+		}
+		if inDataSection || !codeLine.MatchString(line) || attributeLine.MatchString(line) {
+			out = append(out, line)
+			continue
+		}
+
+		inst := stripAsmComment(line)
+		fields := strings.Fields(inst)
+		if len(fields) == 0 {
+			out = append(out, line)
+			continue
+		}
+		mnemonic := fields[0]
+
+		// Reject even-odd register pair instructions that implicitly clobber %r13 via %r12.
+		if evenOddPairMnemonics[mnemonic] && len(fields) >= 2 && strings.TrimSuffix(fields[1], ",") == "%r12" {
+			return fmt.Errorf("s390x instruction %q implicitly clobbers %%r13 (Go's g register)", inst)
+		}
+
+		// Split stmg/lmg ranges that include %r13 so %r13 is never saved or overwritten.
+		if m := stmgLmgLine.FindStringSubmatch(inst); m != nil {
+			op := m[1]
+			startReg, err1 := strconv.Atoi(m[2])
+			endReg, err2 := strconv.Atoi(m[3])
+			disp, err3 := strconv.Atoi(m[4])
+			if err1 == nil && err2 == nil && err3 == nil && startReg <= 13 && endReg >= 13 {
+				if startReg <= 12 {
+					if startReg == 12 {
+						singleOp := "stg"
+						if op == "lmg" {
+							singleOp = "lg"
+						}
+						out = append(out, fmt.Sprintf("\t%s\t%%r12, %d(%%r15)", singleOp, disp))
+					} else {
+						out = append(out, fmt.Sprintf("\t%s\t%%r%d, %%r12, %d(%%r15)", op, startReg, disp))
+					}
+				}
+				if endReg >= 14 {
+					rightDisp := disp + (14-startReg)*8
+					if endReg == 14 {
+						singleOp := "stg"
+						if op == "lmg" {
+							singleOp = "lg"
+						}
+						out = append(out, fmt.Sprintf("\t%s\t%%r14, %d(%%r15)", singleOp, rightDisp))
+					} else {
+						out = append(out, fmt.Sprintf("\t%s\t%%r14, %%r%d, %d(%%r15)", op, endReg, rightDisp))
+					}
+				}
+				continue
+			}
+		}
+
+		if !r13Ref.MatchString(inst) {
+			out = append(out, line)
+			continue
+		}
+
+		scratch, err := chooseScratchRegister(inst)
+		if err != nil {
+			return err
+		}
+		rewritten := r13Ref.ReplaceAllString(inst, scratch)
+
+		if isBranchMnemonic(mnemonic) {
+			bm := branchTargetRef.FindStringSubmatch(rewritten)
+			if bm == nil {
+				return fmt.Errorf("unsupported s390x branch using %%r13: %s", inst)
+			}
+			labelCounter++
+			takenLabel := fmt.Sprintf(".Lgoat_r13_taken_%d", labelCounter)
+			fallLabel := fmt.Sprintf(".Lgoat_r13_fall_%d", labelCounter)
+			out = append(out,
+				fmt.Sprintf("\tstg\t%s, %d(%%r15)", scratch, r13TmpSlotOffset),
+				fmt.Sprintf("\tlg\t%s, %d(%%r15)", scratch, r13SpillSlotOffset),
+				fmt.Sprintf("\t%s%s", bm[1], takenLabel),
+				fmt.Sprintf("\tstg\t%s, %d(%%r15)", scratch, r13SpillSlotOffset),
+				fmt.Sprintf("\tlg\t%s, %d(%%r15)", scratch, r13TmpSlotOffset),
+				fmt.Sprintf("\tj\t%s", fallLabel),
+				takenLabel+":",
+				fmt.Sprintf("\tstg\t%s, %d(%%r15)", scratch, r13SpillSlotOffset),
+				fmt.Sprintf("\tlg\t%s, %d(%%r15)", scratch, r13TmpSlotOffset),
+				fmt.Sprintf("\tj\t%s", bm[2]),
+				fallLabel+":",
+			)
+			continue
+		}
+
+		out = append(out,
+			fmt.Sprintf("\tstg\t%s, %d(%%r15)", scratch, r13TmpSlotOffset),
+			fmt.Sprintf("\tlg\t%s, %d(%%r15)", scratch, r13SpillSlotOffset),
+			"\t"+rewritten,
+			fmt.Sprintf("\tstg\t%s, %d(%%r15)", scratch, r13SpillSlotOffset),
+			fmt.Sprintf("\tlg\t%s, %d(%%r15)", scratch, r13TmpSlotOffset),
+		)
+	}
+
+	return os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o600)
 }
 
 func generateLine(line internal.Line) string {
