@@ -591,6 +591,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if spShift > 0 {
 			fmt.Fprintf(&builder, "\tADD $-%d, R1\n", spShift)
 		}
+		builder.WriteString("\tXOR R0, R0\n")
 		if function.Type != "void" {
 			switch function.Type {
 			case "int64_t", "long":
