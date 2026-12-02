@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -37,6 +38,7 @@ var (
 	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
 	auipcLine  = regexp.MustCompile(`^auipc\s+([a-z0-9]+), %pcrel_hi\(([.A-Za-z_][.A-Za-z0-9_$]*)\)$`)
 	pcrelLine  = regexp.MustCompile(`^addi\s+([a-z0-9]+), ([a-z0-9]+), %pcrel_lo\(.+\)$`)
+	addiSPNeg  = regexp.MustCompile(`^addi\s+sp,\s*sp,\s*-([0-9]+)$`)
 
 	registers   = []string{"A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"}
 	fpRegisters = []string{"FA0", "FA1", "FA2", "FA3", "FA4", "FA5", "FA6", "FA7"}
@@ -45,6 +47,24 @@ var (
 
 func dataSymbolName(name string) string {
 	return internal.GoDataSymbolName(name)
+}
+
+func estimateStackUsage(lines []internal.Line) int {
+	size := 0
+	for _, line := range lines {
+		if len(line.Labels) > 0 || strings.HasPrefix(line.Assembly, "b") || strings.HasPrefix(line.Assembly, "j") || line.Assembly == "ret" {
+			break
+		}
+		if m := addiSPNeg.FindStringSubmatch(line.Assembly); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+				size += n
+			}
+		}
+	}
+	if size%16 != 0 {
+		size += 16 - size%16
+	}
+	return size
 }
 
 func riscv64Register(reg string) string {
@@ -312,9 +332,6 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if offset%8 != 0 {
 			offset += 8 - offset%8
 		}
-		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $0-%d\n",
-			function.Name, offset+internal.SupportedTypes[function.Type])
-		builder.WriteString(body.String())
 		frameSize := 0
 		if len(stack) > 0 {
 			for _, arg := range stack {
@@ -324,20 +341,54 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 					frameSize += internal.SupportedTypes[arg.Type]
 				}
 			}
-			stackoffset := 0
-			for i, arg := range stack {
-				if i > 0 {
-					fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
+		}
+		cStackSize := estimateStackUsage(function.Lines)
+		spShift := 0
+		textFrameSize := 0
+		if cStackSize > 0 {
+			spShift = 16 + cStackSize
+			if spShift%16 != 0 {
+				spShift += 16 - spShift%16
+			}
+			textFrameSize = spShift + frameSize
+			if textFrameSize%16 != 0 {
+				textFrameSize += 16 - textFrameSize%16
+			}
+		}
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
+			function.Name, textFrameSize, offset+internal.SupportedTypes[function.Type])
+		builder.WriteString(body.String())
+		if len(stack) > 0 {
+			if spShift > 0 {
+				stackoffset := spShift
+				for _, arg := range stack {
+					fmt.Fprintf(&builder, "\tMOV %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
+					fmt.Fprintf(&builder, "\tMOV T0, %d(SP)\n", stackoffset)
+					if arg.Pointer {
+						stackoffset += 8
+					} else {
+						stackoffset += internal.SupportedTypes[arg.Type]
+					}
 				}
-				fmt.Fprintf(&builder, "	MOV %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
-				fmt.Fprintf(&builder, "	ADDI -%d, SP, SP\n", frameSize)
-				fmt.Fprintf(&builder, "	MOV T0, %d(SP)\n", stackoffset)
-				if arg.Pointer {
-					stackoffset += 8
-				} else {
-					stackoffset += internal.SupportedTypes[arg.Type]
+			} else {
+				stackoffset := 0
+				for i, arg := range stack {
+					if i > 0 {
+						fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
+					}
+					fmt.Fprintf(&builder, "	MOV %s+%d(FP), T0\n", arg.Name, arg.FPOffset)
+					fmt.Fprintf(&builder, "	ADDI -%d, SP, SP\n", frameSize)
+					fmt.Fprintf(&builder, "	MOV T0, %d(SP)\n", stackoffset)
+					if arg.Pointer {
+						stackoffset += 8
+					} else {
+						stackoffset += internal.SupportedTypes[arg.Type]
+					}
 				}
 			}
+		}
+		if spShift > 0 {
+			fmt.Fprintf(&builder, "\tADD $%d, SP\n", spShift)
 		}
 		for _, line := range function.Lines {
 			for _, label := range line.Labels {
@@ -345,7 +396,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				builder.WriteString(":\n")
 			}
 			if line.Assembly == "ret" {
-				if frameSize > 0 {
+				if spShift > 0 {
+					fmt.Fprintf(&builder, "\tADD $-%d, SP\n", spShift)
+				} else if frameSize > 0 {
 					fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
 				}
 				if function.Type != "void" {

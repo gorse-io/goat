@@ -160,13 +160,13 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			}
 		case codeLine.MatchString(line):
 			asm := sanitizeAsm(line)
-			if strings.HasPrefix(asm, "aghi") && strings.Contains(asm, "%r15") {
+			if (strings.HasPrefix(asm, "aghi") || strings.HasPrefix(asm, "agfi")) && strings.Contains(asm, "%r15") {
 				fields := strings.FieldsFunc(asm, func(r rune) bool {
 					return unicode.IsSpace(r) || r == ','
 				})
 				if len(fields) >= 3 && strings.HasPrefix(fields[2], "-") {
 					if size, convErr := strconv.Atoi(strings.TrimPrefix(fields[2], "-")); convErr == nil {
-						stackSizes[functionName] = size
+						stackSizes[functionName] += size
 					}
 				}
 			}
@@ -352,15 +352,28 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		resultOffset := offset
 		argSize := resultOffset + resultSize(function.Type)
 
-		frameSize := callerStackAreaSize + len(stack)*8
+		spShift := 0
+		if function.StackSize > 0 {
+			spShift = 16 + function.StackSize
+			if spShift%16 != 0 {
+				spShift += 16 - spShift%16
+			}
+		}
+		frameSize := spShift + callerStackAreaSize + len(stack)*8
+		if frameSize%16 != 0 {
+			frameSize += 16 - frameSize%16
+		}
 		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
 			function.Name, frameSize, argSize)
 		builder.WriteString(body.String())
 		if len(stack) > 0 {
 			for i, arg := range stack {
-				slotBase := callerStackAreaSize + i*8
+				slotBase := spShift + callerStackAreaSize + i*8
 				emitStoreFromFP(&builder, arg.Parameter, arg.FPOffset, slotBase+stackSlotValueOffset(arg.Parameter))
 			}
+		}
+		if spShift > 0 {
+			fmt.Fprintf(&builder, "\tADD $%d, R15\n", spShift)
 		}
 		for _, line := range function.Lines {
 			for _, label := range line.Labels {
@@ -368,6 +381,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				builder.WriteString(":\n")
 			}
 			if strings.HasPrefix(line.Assembly, "br") && strings.Contains(line.Assembly, "%r14") {
+				if spShift > 0 {
+					fmt.Fprintf(&builder, "\tADD $-%d, R15\n", spShift)
+				}
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":

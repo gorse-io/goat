@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -34,11 +35,13 @@ var (
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 	jmpLine       = regexp.MustCompile(`^(b|b\.\w{2})\t\.\w+_\d+$`)
 
-	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	adrpLine   = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	lo12Line   = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	spRegister = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
+	symbolLine   = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine     = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	adrpLine     = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	lo12Line     = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	spRegister   = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
+	subSPImmLine = regexp.MustCompile(`^sub\s+sp,\s*sp,\s*#([0-9]+)(?:,\s*lsl\s*#12)?$`)
+	spPreIdxLine = regexp.MustCompile(`^(?:stp|str)\s+.+,\s*\[sp,\s*#-([0-9]+)\]!$`)
 
 	registers   = []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"}
 	fpRegisters = []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}
@@ -59,6 +62,31 @@ func usesStackPointer(lines []internal.Line) bool {
 		}
 	}
 	return false
+}
+
+func estimateStackUsage(lines []internal.Line) int {
+	size := 0
+	for _, line := range lines {
+		if len(line.Labels) > 0 || jmpLine.MatchString(line.Assembly) || line.Assembly == "ret" {
+			break
+		}
+		if m := subSPImmLine.FindStringSubmatch(line.Assembly); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+				if strings.Contains(line.Assembly, "lsl #12") {
+					n <<= 12
+				}
+				size += n
+			}
+		} else if m := spPreIdxLine.FindStringSubmatch(line.Assembly); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+				size += n
+			}
+		}
+	}
+	if size%16 != 0 {
+		size += 16 - size%16
+	}
+	return size
 }
 
 func init() {
@@ -272,7 +300,15 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if offset%8 != 0 {
 			offset += 8 - offset%8
 		}
-		stackOffset := 0
+		cStackSize := estimateStackUsage(function.Lines)
+		spShift := 0
+		if cStackSize > 0 {
+			spShift = 16 + cStackSize
+			if spShift%16 != 0 {
+				spShift += 16 - spShift%16
+			}
+		}
+		stackOffset := spShift
 		if len(stack) > 0 {
 			for _, arg := range stack {
 				fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
@@ -295,12 +331,18 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
 			function.Name, stackOffset, offset+resultSize)
 		builder.WriteString(argsBuilder.String())
+		if spShift > 0 {
+			fmt.Fprintf(&builder, "\tADD $%d, RSP\n", spShift)
+		}
 		for _, line := range function.Lines {
 			for _, label := range line.Labels {
 				builder.WriteString(label)
 				builder.WriteString(":\n")
 			}
 			if line.Assembly == "ret" {
+				if spShift > 0 {
+					fmt.Fprintf(&builder, "\tSUB $%d, RSP\n", spShift)
+				}
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":
