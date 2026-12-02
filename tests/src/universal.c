@@ -187,3 +187,13 @@ long base64_encode(const unsigned char *src, long n, char *dst)
 
     return j;
 }
+
+long big_stack(long a)
+{
+    volatile unsigned char buf[4096];
+    for (int i = 0; i < 4096; i++)
+    {
+        buf[i] = (unsigned char)(a + i);
+    }
+    return (long)buf[4095];
+}
