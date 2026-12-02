@@ -112,6 +112,7 @@ jobs:
       - name: Install GOAT
         run: go install .
       - name: Run tests
+        shell: bash
         run: |
           goat tests/src/universal.c -o tests
           goat tests/src/o3.c -o tests -O3
