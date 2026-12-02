@@ -292,6 +292,14 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 						fmt.Fprintf(&body, "	MOVF %s+%d(FP), %s\n", param.Name, offset, fpRegisters[fpRegisterCount])
 					}
 					fpRegisterCount++
+				} else if registerCount < len(registers) {
+					// RISC-V LP64D ABI passes floating-point arguments in GPRs once FPRs are exhausted.
+					if param.Type == "double" {
+						fmt.Fprintf(&body, "	MOV %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					} else {
+						fmt.Fprintf(&body, "	MOVWU %s+%d(FP), %s\n", param.Name, offset, registers[registerCount])
+					}
+					registerCount++
 				} else {
 					stack = append(stack, internal.StackParameter{FPOffset: offset, Parameter: param})
 				}
