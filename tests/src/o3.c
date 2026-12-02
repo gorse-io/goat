@@ -19,3 +19,18 @@ float indirect_jump(const float *lhs, const float *rhs, long size)
     }
     return result;
 }
+
+long sum_early(long x1, long x2, long x3, long x4, long x5,
+               long x6, long x7, long x8, long x9, long x10)
+{
+    if (x1 == 0)
+    {
+        return 0;
+    }
+    volatile long s = x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10;
+    for (long i = 0; i < x1; i++)
+    {
+        s += i;
+    }
+    return s;
+}

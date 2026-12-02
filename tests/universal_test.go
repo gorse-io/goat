@@ -133,3 +133,8 @@ func TestFlightRecorder(t *testing.T) {
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
 }
+
+func TestSumEarly(t *testing.T) {
+	assert.Equal(t, int64(0), sum_early(0, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+	assert.Equal(t, int64(64), sum_early(4, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+}
