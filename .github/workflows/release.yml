@@ -29,9 +29,9 @@ jobs:
           tag-name: ${{ github.event.release.tag_name }}
           homebrew-tap: gorse-io/homebrew-tap
           push-to: gorse-io/homebrew-tap
-          create-branch: true
-          create-pullrequest: true
+          create-branch: false
+          create-pullrequest: false
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Token with Contents and Pull requests write access to gorse-io/homebrew-tap.
+          # Token with Contents write access to gorse-io/homebrew-tap.
           COMMITTER_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
