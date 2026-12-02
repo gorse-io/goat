@@ -167,18 +167,81 @@ func translateBranch(asm string) (string, bool) {
 	}
 }
 
+func operandBitShift(mnemonic string, operandIndex int) (uint, bool) {
+	switch {
+	case mnemonic == "jr" || mnemonic == "beqz" || mnemonic == "bnez":
+		if operandIndex == 0 {
+			return 5, true
+		}
+		return 0, false
+	case mnemonic == "beq" || mnemonic == "bne" || mnemonic == "blt" || mnemonic == "bge" || mnemonic == "bltu" || mnemonic == "bgeu":
+		switch operandIndex {
+		case 0:
+			return 5, true
+		case 1:
+			return 0, true
+		default:
+			return 0, false
+		}
+	case strings.HasPrefix(mnemonic, "am"):
+		switch operandIndex {
+		case 0:
+			return 0, true
+		case 1:
+			return 10, true
+		case 2:
+			return 5, true
+		default:
+			return 0, false
+		}
+	default:
+		switch operandIndex {
+		case 0:
+			return 0, true
+		case 1:
+			return 5, true
+		case 2:
+			return 10, true
+		case 3:
+			return 15, true
+		default:
+			return 0, false
+		}
+	}
+}
+
 func rewriteReservedRegister(binaryText, asm string) (string, error) {
-	if !strings.Contains(asm, "$fp") && !strings.Contains(asm, "$s9") {
+	if !strings.Contains(asm, "$fp") && !strings.Contains(asm, "$s9") && !strings.Contains(asm, "$r22") {
 		return binaryText, nil
 	}
+	cleaned, _, _ := strings.Cut(asm, "#")
+	cleaned, _, _ = strings.Cut(cleaned, "//")
+	cleaned = strings.TrimSpace(cleaned)
+	fields := strings.Fields(cleaned)
+	if len(fields) < 2 {
+		return binaryText, nil
+	}
+	mnemonic := fields[0]
+	rest := strings.TrimSpace(strings.TrimPrefix(cleaned, mnemonic))
+	operands := strings.Split(rest, ",")
+
 	instruction, err := strconv.ParseUint(binaryText, 16, 32)
 	if err != nil {
 		return "", err
 	}
-	for _, shift := range []uint{0, 5, 10} {
-		if (instruction>>shift)&0x1f == 22 {
-			instruction = (instruction & ^(uint64(0x1f) << shift)) | (uint64(21) << shift)
+	for i, op := range operands {
+		op = strings.TrimSpace(op)
+		if op != "$fp" && op != "$s9" && op != "$r22" {
+			continue
 		}
+		shift, ok := operandBitShift(mnemonic, i)
+		if !ok {
+			return "", fmt.Errorf("unexpected reserved register operand %d in %q", i, asm)
+		}
+		if (instruction>>shift)&0x1f != 22 {
+			return "", fmt.Errorf("operand %d (%s) in %q did not match register 22 at bit %d", i, op, asm, shift)
+		}
+		instruction = (instruction & ^(uint64(0x1f) << shift)) | (uint64(21) << shift)
 	}
 	return fmt.Sprintf("%08x", instruction), nil
 }
