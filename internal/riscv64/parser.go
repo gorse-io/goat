@@ -339,33 +339,43 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				}
 			}
 		}
-		for _, line := range function.Lines {
+		returnLabel := fmt.Sprintf("%s_return", function.Name)
+		hasReturn := false
+		for i, line := range function.Lines {
 			for _, label := range line.Labels {
 				builder.WriteString(label)
 				builder.WriteString(":\n")
 			}
 			if line.Assembly == "ret" {
-				if frameSize > 0 {
-					fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
+				hasReturn = true
+				if i < len(function.Lines)-1 {
+					fmt.Fprintf(&builder, "\tJMP %s\n", returnLabel)
 				}
-				if function.Type != "void" {
-					switch function.Type {
-					case "int64_t", "long":
-						fmt.Fprintf(&builder, "\tMOV A0, result+%d(FP)\n", offset)
-					case "_Bool":
-						fmt.Fprintf(&builder, "\tMOVB A0, result+%d(FP)\n", offset)
-					case "double":
-						fmt.Fprintf(&builder, "\tMOVD FA0, result+%d(FP)\n", offset)
-					case "float":
-						fmt.Fprintf(&builder, "\tMOVF FA0, result+%d(FP)\n", offset)
-					default:
-						return fmt.Errorf("unsupported return type: %v", function.Type)
-					}
-				}
-				builder.WriteString("\tRET\n")
 			} else {
 				builder.WriteString(generateLine(line))
 			}
+		}
+		if hasReturn {
+			builder.WriteString(returnLabel)
+			builder.WriteString(":\n")
+			if frameSize > 0 {
+				fmt.Fprintf(&builder, "\tADDI %d, SP, SP\n", frameSize)
+			}
+			if function.Type != "void" {
+				switch function.Type {
+				case "int64_t", "long":
+					fmt.Fprintf(&builder, "\tMOV A0, result+%d(FP)\n", offset)
+				case "_Bool":
+					fmt.Fprintf(&builder, "\tMOVB A0, result+%d(FP)\n", offset)
+				case "double":
+					fmt.Fprintf(&builder, "\tMOVD FA0, result+%d(FP)\n", offset)
+				case "float":
+					fmt.Fprintf(&builder, "\tMOVF FA0, result+%d(FP)\n", offset)
+				default:
+					return fmt.Errorf("unsupported return type: %v", function.Type)
+				}
+			}
+			builder.WriteString("\tRET\n")
 		}
 	}
 
