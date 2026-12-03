@@ -37,9 +37,28 @@ var (
 	labelLine     = regexp.MustCompile(`^\.\w+_\d+:.*$`)
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 
-	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	larlLine   = regexp.MustCompile(`^larl\s+%r([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	symbolLine    = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine      = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	larlLine      = regexp.MustCompile(`^larl\s+%r([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	bcrReturnLine = regexp.MustCompile(`^bcr\s+([0-9]+),\s*%r14$`)
+	cmpBrRetLine  = regexp.MustCompile(`^(c(?:l)?(?:g)?(?:i|r))b([a-z]+)\s+(.+),\s*0\(%r14\)$`)
+	condRetMasks  = map[string]int{
+		"br":    15,
+		"bor":   1,
+		"bhr":   2,
+		"bnler": 2,
+		"blr":   4,
+		"bnher": 4,
+		"blhr":  6,
+		"bner":  7,
+		"ber":   8,
+		"bnlhr": 9,
+		"bher":  10,
+		"bnlr":  11,
+		"bler":  12,
+		"bnhr":  13,
+		"bnor":  14,
+	}
 
 	registers   = []string{"R2", "R3", "R4", "R5", "R6"}
 	fpRegisters = []string{"F0", "F2", "F4", "F6"}
@@ -55,10 +74,106 @@ func init() {
 		GOARCH:             "s390x",
 		BuildTags:          "//go:build !noasm && s390x\n",
 		ClangTriple:        "s390x-linux-gnu",
+		PreprocessAssembly: preprocessAssembly,
 		ParseAssembly:      parseAssembly,
 		ParseObjectDump:    parseObjectDump,
 		GenerateGoAssembly: generateGoAssembly,
 	})
+}
+
+func isReturnInstruction(asm string) bool {
+	fields := strings.Fields(asm)
+	return len(fields) == 2 && fields[0] == "br" && fields[1] == "%r14"
+}
+
+// preprocessAssembly redirects all early/conditional returns in each s390x function
+// to a single trailing `br %r14` label before assembling to an object file. Because
+// GoAT only expands that single trailing return, all internal PC-relative branches
+// retain exact byte displacements.
+func preprocessAssembly(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	var out []string
+	inDataSection := false
+	currentFunc := ""
+	funcIndex := 0
+	retLabel := ""
+	needRetLabel := false
+
+	flushFunc := func() {
+		if needRetLabel {
+			out = append(out, retLabel+":", "\tbr\t%r14")
+			needRetLabel = false
+		}
+		currentFunc = ""
+		retLabel = ""
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ".section") {
+			flushFunc()
+			inDataSection = strings.Contains(trimmed, ".rodata") || strings.Contains(trimmed, ".data") || strings.Contains(trimmed, ".sdata")
+			out = append(out, line)
+			continue
+		}
+		if trimmed == ".text" {
+			flushFunc()
+			inDataSection = false
+			out = append(out, line)
+			continue
+		}
+		if strings.HasPrefix(trimmed, ".Lfunc_end") {
+			flushFunc()
+			out = append(out, line)
+			continue
+		}
+		if !inDataSection && nameLine.MatchString(line) {
+			name, _, _ := strings.Cut(line, ":")
+			if !strings.HasPrefix(name, ".") {
+				flushFunc()
+				currentFunc = name
+				funcIndex++
+				retLabel = fmt.Sprintf(".Lgoat_ret_%d", funcIndex)
+			}
+			out = append(out, line)
+			continue
+		}
+		if currentFunc == "" || inDataSection || !codeLine.MatchString(line) || attributeLine.MatchString(line) {
+			out = append(out, line)
+			continue
+		}
+
+		inst, _, _ := strings.Cut(trimmed, "#")
+		inst, _, _ = strings.Cut(inst, "//")
+		inst = strings.TrimSpace(inst)
+
+		if m := cmpBrRetLine.FindStringSubmatch(inst); m != nil {
+			needRetLabel = true
+			out = append(out, fmt.Sprintf("\t%sj%s\t%s, %s", m[1], m[2], m[3], retLabel))
+			continue
+		}
+		if m := bcrReturnLine.FindStringSubmatch(inst); m != nil {
+			needRetLabel = true
+			out = append(out, fmt.Sprintf("\tbrcl\t%s, %s", m[1], retLabel))
+			continue
+		}
+		fields := strings.Fields(inst)
+		if len(fields) == 2 && fields[1] == "%r14" {
+			if mask, ok := condRetMasks[fields[0]]; ok {
+				needRetLabel = true
+				out = append(out, fmt.Sprintf("\tbrcl\t%d, %s", mask, retLabel))
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	flushFunc()
+
+	return os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o600)
 }
 
 func generateLine(line internal.Line) string {
@@ -367,7 +482,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				builder.WriteString(label)
 				builder.WriteString(":\n")
 			}
-			if strings.HasPrefix(line.Assembly, "br") && strings.Contains(line.Assembly, "%r14") {
+			if isReturnInstruction(line.Assembly) {
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":

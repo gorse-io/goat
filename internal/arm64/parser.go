@@ -33,6 +33,8 @@ var (
 	labelLine     = regexp.MustCompile(`^\.\w+_\d+:.*$`)
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 	jmpLine       = regexp.MustCompile(`^(b|b\.\w{2})\t\.\w+_\d+$`)
+	cbzLine       = regexp.MustCompile(`^(cbz|cbnz)\s+([xw])([0-9]+|zr),\s*\.(\w+_\d+)$`)
+	tbzLine       = regexp.MustCompile(`^(tbz|tbnz)\s+[xw]([0-9]+|zr),\s*#([0-9]+),\s*\.(\w+_\d+)$`)
 
 	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
 	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
@@ -49,9 +51,16 @@ func dataSymbolName(name string) string {
 	return internal.GoDataSymbolName(name)
 }
 
+func arm64Register(num string) string {
+	if num == "zr" {
+		return "ZR"
+	}
+	return "R" + num
+}
+
 func usesStackPointer(lines []internal.Line) bool {
 	for _, line := range lines {
-		if jmpLine.MatchString(line.Assembly) || adrpLine.MatchString(line.Assembly) || lo12Line.MatchString(line.Assembly) {
+		if jmpLine.MatchString(line.Assembly) || cbzLine.MatchString(line.Assembly) || tbzLine.MatchString(line.Assembly) || adrpLine.MatchString(line.Assembly) || lo12Line.MatchString(line.Assembly) {
 			continue
 		}
 		if spRegister.MatchString(line.Assembly) {
@@ -87,6 +96,15 @@ func generateLine(line internal.Line) string {
 		}, splits[0])
 		label := splits[1][1:]
 		fmt.Fprintf(&builder, "%s %s\n", instruction, label)
+	} else if matches := cbzLine.FindStringSubmatch(line.Assembly); matches != nil {
+		op := strings.ToUpper(matches[1])
+		if matches[2] == "w" {
+			op += "W"
+		}
+		fmt.Fprintf(&builder, "\t%s %s, %s\n", op, arm64Register(matches[3]), matches[4])
+	} else if matches := tbzLine.FindStringSubmatch(line.Assembly); matches != nil {
+		op := strings.ToUpper(matches[1])
+		fmt.Fprintf(&builder, "\t%s $%s, %s, %s\n", op, matches[3], arm64Register(matches[2]), matches[4])
 	} else if matches := adrpLine.FindStringSubmatch(line.Assembly); matches != nil {
 		fmt.Fprintf(&builder, "	MOVD $%s<>(SB), R%s\n", dataSymbolName(matches[2]), matches[1])
 	} else if lo12Line.MatchString(line.Assembly) {

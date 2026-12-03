@@ -300,13 +300,35 @@ func stackScratchSize(lines []internal.Line) int {
 }
 
 func returnBranch(asm string) (string, bool) {
-	switch asm {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(asm)))
+	if len(fields) == 0 {
+		return "", false
+	}
+	if len(fields) == 2 && fields[1] != "0" && fields[1] != "cr0" {
+		return "", false
+	}
+	if len(fields) > 2 {
+		return "", false
+	}
+	switch fields[0] {
 	case "blr":
 		return "BR", true
-	case "beqlr", "beqlr 0":
+	case "beqlr":
 		return "BEQ", true
-	case "blelr", "blelr 0":
+	case "bnelr":
+		return "BNE", true
+	case "bltlr":
+		return "BLT", true
+	case "blelr", "bnglr":
 		return "BLE", true
+	case "bgtlr":
+		return "BGT", true
+	case "bgelr", "bnllr":
+		return "BGE", true
+	case "bsolr":
+		return "BVS", true
+	case "bnslr":
+		return "BVC", true
 	default:
 		return "", false
 	}
@@ -536,6 +558,8 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				i += skip
 			} else if branch, ok := returnBranch(line.Assembly); ok {
 				fmt.Fprintf(&builder, "\t%s %s\n", branch, returnLabel)
+			} else if strings.HasSuffix(strings.Fields(strings.ToLower(line.Assembly))[0], "lr") && strings.HasPrefix(strings.ToLower(line.Assembly), "b") {
+				return fmt.Errorf("unhandled ppc64le return branch in %s: %s", function.Name, line.Assembly)
 			} else if rewritten, ok := rewriteOverflowLoad(line, overflowOffsetMap, replacement, hasReplacement); ok {
 				builder.WriteString(rewritten)
 			} else if rewritten, ok := rewriteStackSpill(line.Assembly, frameSize, replacement, hasReplacement); ok {

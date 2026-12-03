@@ -133,3 +133,9 @@ func TestFlightRecorder(t *testing.T) {
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
 }
+
+func TestEarlyRetBranch(t *testing.T) {
+	arr := []int64{10, 20, 30}
+	assert.Equal(t, int64(42), early_ret_cbz(unsafe.Pointer(&arr[0]), 0))
+	assert.Equal(t, int64(60), early_ret_cbz(unsafe.Pointer(&arr[0]), 3))
+}
