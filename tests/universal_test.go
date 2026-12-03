@@ -2,8 +2,11 @@ package tests
 
 import (
 	"encoding/base64"
+	"os"
+	"regexp"
 	"runtime"
 	"runtime/trace"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -132,4 +135,26 @@ func TestFlightRecorder(t *testing.T) {
 	defer fr.Stop()
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
+}
+
+func TestArm64PreservesGRegister(t *testing.T) {
+	input := make([]int64, 28)
+	for i := range input {
+		input[i] = int64(i + 1)
+	}
+	_ = register_pressure(unsafe.Pointer(&input[0]))
+	if runtime.GOARCH != "arm64" {
+		return
+	}
+	asm, err := os.ReadFile("o3.s")
+	assert.NoError(t, err)
+	text := string(asm)
+	start := strings.Index(text, "TEXT ·register_pressure(")
+	assert.NotEqual(t, -1, start)
+	fnAsm := text[start:]
+	if next := strings.Index(fnAsm[1:], "\nTEXT "); next != -1 {
+		fnAsm = fnAsm[:next+1]
+	}
+	gReg := regexp.MustCompile(`\b[xw]28\b`)
+	assert.False(t, gReg.MatchString(fnAsm), "arm64 generated assembly must not use x28/w28 (Go's g register)")
 }

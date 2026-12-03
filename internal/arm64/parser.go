@@ -66,9 +66,10 @@ func init() {
 		GOARCH:      "arm64",
 		BuildTags:   "//go:build !noasm && arm64\n",
 		ClangTriple: "aarch64-linux-gnu",
-		// R18 is the "platform register", reserved on the Apple platform.
+		// R18 is the "platform register", reserved on the Apple platform,
+		// and R28 holds the current goroutine (g) in Go's arm64 ABI.
 		// See https://go.dev/doc/asm#arm64
-		ClangOptions:       []string{"-ffixed-x18"},
+		ClangOptions:       []string{"-ffixed-x18", "-ffixed-x28"},
 		ParseAssembly:      parseAssembly,
 		ParseObjectDump:    parseObjectDump,
 		GenerateGoAssembly: generateGoAssembly,
