@@ -363,17 +363,17 @@ func usedRegisters(lines []internal.Line) map[int]struct{} {
 
 // R30 is the fixed g register in Go's ppc64le ABI, so machine code translated
 // from clang must not clobber it directly.
-func chooseReservedReplacement(lines []internal.Line) (int, bool) {
+func chooseReservedReplacement(lines []internal.Line) (int, bool, error) {
 	used := usedRegisters(lines)
 	if _, ok := used[30]; !ok {
-		return 0, false
+		return 0, false, nil
 	}
 	for reg := 29; reg >= 14; reg-- {
 		if _, ok := used[reg]; !ok {
-			return reg, true
+			return reg, true, nil
 		}
 	}
-	return 0, false
+	return 0, false, fmt.Errorf("uses r30 but no free callee-saved register is available")
 }
 
 func patchInstructionWord(line internal.Line, word uint32, assembly string) internal.Line {
@@ -510,9 +510,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 		resultOffset := offset
 		argSize := resultOffset + resultSize(function.Type)
-		replacement, hasReplacement := chooseReservedReplacement(function.Lines)
-		if hasReplacement && replacement == 0 {
-			return fmt.Errorf("ppc64le function %s uses r30 but no free callee-saved register is available", function.Name)
+		replacement, hasReplacement, err := chooseReservedReplacement(function.Lines)
+		if err != nil {
+			return fmt.Errorf("ppc64le function %s %w", function.Name, err)
 		}
 		scratchSize := stackScratchSize(function.Lines)
 		frameSize := scratchSize
