@@ -19,12 +19,15 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/gorse-io/goat/internal"
 	"github.com/klauspost/asmfmt"
 )
+
+const arm64FrameBaseOffset = 16
 
 var (
 	attributeLine = regexp.MustCompile(`^\s+\..+$`)
@@ -34,15 +37,22 @@ var (
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 	jmpLine       = regexp.MustCompile(`^(b|b\.\w{2})\t\.\w+_\d+$`)
 
-	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	adrpLine   = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	lo12Line   = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	spRegister = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
+	symbolLine     = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine       = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	adrpLine       = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	lo12Line       = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	spRegister     = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
+	subSPImmLine   = regexp.MustCompile(`^sub\s+sp,\s*sp,\s*#([0-9]+)(?:,\s*lsl\s*#12)?$`)
+	addSPImmLine   = regexp.MustCompile(`^add\s+sp,\s*sp,\s*#([0-9]+)(?:,\s*lsl\s*#12)?$`)
+	spPreIdxLine   = regexp.MustCompile(`^(stp|str)\s+(.+),\s*\[sp,\s*#-([0-9]+)\]!$`)
+	spPostIdxLine  = regexp.MustCompile(`^(ldp|ldr)\s+(.+),\s*\[sp\],\s*#([0-9]+)$`)
+	spMemOffsetRef = regexp.MustCompile(`\[sp(?:,\s*#(-?[0-9]+))?\]`)
+	addRegSPImm    = regexp.MustCompile(`^(add\s+x[0-9]+),\s*sp,\s*#([0-9]+)$`)
 
-	registers   = []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"}
-	fpRegisters = []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}
-	dataSymbols []internal.DataSymbol
+	registers    = []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"}
+	fpRegisters  = []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}
+	dataSymbols  []internal.DataSymbol
+	hoistedStack = make(map[string]int)
 )
 
 func dataSymbolName(name string) string {
@@ -69,10 +79,270 @@ func init() {
 		// R18 is the "platform register", reserved on the Apple platform.
 		// See https://go.dev/doc/asm#arm64
 		ClangOptions:       []string{"-ffixed-x18"},
+		PreprocessAssembly: preprocessAssembly,
 		ParseAssembly:      parseAssembly,
 		ParseObjectDump:    parseObjectDump,
 		GenerateGoAssembly: generateGoAssembly,
 	})
+}
+
+func parseScaledImm(inst string, numStr string) (int, error) {
+	v, err := strconv.Atoi(numStr)
+	if err != nil {
+		return 0, err
+	}
+	if strings.Contains(inst, "lsl #12") {
+		v <<= 12
+	}
+	return v, nil
+}
+
+func arm64MemMaxOffset(mnemonic string, operands string) int {
+	switch mnemonic {
+	case "stp", "ldp":
+		if strings.Contains(operands, "q") {
+			return 1008
+		}
+		if strings.Contains(operands, "w") || strings.Contains(operands, "s") {
+			return 252
+		}
+		return 504
+	case "stur", "ldur", "sturb", "ldurb", "sturh", "ldurh":
+		return 255
+	case "strb", "ldrb", "ldrsb":
+		return 4095
+	case "strh", "ldrh", "ldrsh":
+		return 8190
+	case "str", "ldr":
+		first := strings.TrimSpace(strings.Split(operands, ",")[0])
+		if strings.HasPrefix(first, "q") {
+			return 65520
+		}
+		if strings.HasPrefix(first, "w") || strings.HasPrefix(first, "s") {
+			return 16380
+		}
+		return 32760
+	default:
+		return 4095
+	}
+}
+
+// hoistFunctionStackFrame eliminates fixed-size `sub sp`/`add sp` and pre/post-indexed
+// SP writebacks from an arm64 function and shifts all `[sp, #K]` / `add xD, sp, #K`
+// offsets by +arm64FrameBaseOffset (16 bytes above Go's saved LR at 0(RSP)).
+// That keeps Go's 0(RSP) (saved LR), -8(RSP) (saved FP), and pcsp intact throughout execution.
+func hoistFunctionStackFrame(fnLines []string) ([]string, int, bool) {
+	// Pass 1: find total prologue stack allocation and verify eligibility.
+	cFrameSize := 0
+	inPrologue := true
+	hasSP := false
+	for _, line := range fnLines {
+		trimmed := strings.TrimSpace(line)
+		if labelLine.MatchString(line) || attributeLine.MatchString(line) || !codeLine.MatchString(line) {
+			if labelLine.MatchString(line) {
+				inPrologue = false
+			}
+			continue
+		}
+		inst, _, _ := strings.Cut(trimmed, "//")
+		inst = strings.TrimSpace(inst)
+		if !spRegister.MatchString(inst) {
+			if jmpLine.MatchString(inst) || strings.HasPrefix(inst, "cb") || strings.HasPrefix(inst, "tb") || inst == "ret" {
+				inPrologue = false
+			}
+			continue
+		}
+		hasSP = true
+		if m := subSPImmLine.FindStringSubmatch(inst); m != nil {
+			if !inPrologue {
+				return fnLines, 0, false
+			}
+			n, err := parseScaledImm(inst, m[1])
+			if err != nil {
+				return fnLines, 0, false
+			}
+			cFrameSize += n
+		} else if m := spPreIdxLine.FindStringSubmatch(inst); m != nil {
+			if !inPrologue {
+				return fnLines, 0, false
+			}
+			n, err := strconv.Atoi(m[3])
+			if err != nil {
+				return fnLines, 0, false
+			}
+			cFrameSize += n
+		} else if addSPImmLine.MatchString(inst) || spPostIdxLine.MatchString(inst) {
+			inPrologue = false
+		} else if spMemOffsetRef.MatchString(inst) || addRegSPImm.MatchString(inst) {
+			// Checked for range in pass 2.
+		} else {
+			// Unknown SP manipulation (e.g. dynamic alloca / mov sp, xN).
+			return fnLines, 0, false
+		}
+	}
+	if !hasSP {
+		return fnLines, 0, false
+	}
+
+	// Pass 2: rewrite SP instructions with exact tracked depth.
+	out := make([]string, 0, len(fnLines))
+	curDepth := 0
+	for _, line := range fnLines {
+		trimmed := strings.TrimSpace(line)
+		if !codeLine.MatchString(line) || attributeLine.MatchString(line) {
+			out = append(out, line)
+			continue
+		}
+		inst, _, _ := strings.Cut(trimmed, "//")
+		inst = strings.TrimSpace(inst)
+		if inst == "ret" {
+			if curDepth != 0 {
+				return fnLines, 0, false
+			}
+			out = append(out, line)
+			// Subsequent basic blocks (if any) belong to branches taken while frame is open.
+			curDepth = cFrameSize
+			continue
+		}
+		if !spRegister.MatchString(inst) {
+			out = append(out, line)
+			continue
+		}
+		if m := subSPImmLine.FindStringSubmatch(inst); m != nil {
+			n, _ := parseScaledImm(inst, m[1])
+			curDepth += n
+			continue
+		}
+		if m := addSPImmLine.FindStringSubmatch(inst); m != nil {
+			n, _ := parseScaledImm(inst, m[1])
+			curDepth -= n
+			if curDepth < 0 {
+				return fnLines, 0, false
+			}
+			continue
+		}
+		if m := spPreIdxLine.FindStringSubmatch(inst); m != nil {
+			n, _ := strconv.Atoi(m[3])
+			curDepth += n
+			newOff := arm64FrameBaseOffset + (cFrameSize - curDepth)
+			if newOff < 0 || newOff > arm64MemMaxOffset(m[1], m[2]) {
+				return fnLines, 0, false
+			}
+			out = append(out, fmt.Sprintf("\t%s\t%s, [sp, #%d]", m[1], m[2], newOff))
+			continue
+		}
+		if m := spPostIdxLine.FindStringSubmatch(inst); m != nil {
+			n, _ := strconv.Atoi(m[3])
+			newOff := arm64FrameBaseOffset + (cFrameSize - curDepth)
+			curDepth -= n
+			if curDepth < 0 || newOff < 0 || newOff > arm64MemMaxOffset(m[1], m[2]) {
+				return fnLines, 0, false
+			}
+			out = append(out, fmt.Sprintf("\t%s\t%s, [sp, #%d]", m[1], m[2], newOff))
+			continue
+		}
+		shift := arm64FrameBaseOffset + (cFrameSize - curDepth)
+		if m := addRegSPImm.FindStringSubmatch(inst); m != nil {
+			orig, err := strconv.Atoi(m[2])
+			if err != nil {
+				return fnLines, 0, false
+			}
+			newOff := orig + shift
+			if newOff < 0 || newOff > 4095 {
+				return fnLines, 0, false
+			}
+			out = append(out, fmt.Sprintf("\t%s, sp, #%d", m[1], newOff))
+			continue
+		}
+		if m := spMemOffsetRef.FindStringSubmatch(inst); m != nil {
+			orig := 0
+			if m[1] != "" {
+				var err error
+				orig, err = strconv.Atoi(m[1])
+				if err != nil {
+					return fnLines, 0, false
+				}
+			}
+			newOff := orig + shift
+			fields := strings.Fields(inst)
+			mnemonic := fields[0]
+			operands := strings.TrimSpace(strings.TrimPrefix(inst, mnemonic))
+			if newOff < 0 || newOff > arm64MemMaxOffset(mnemonic, operands) {
+				return fnLines, 0, false
+			}
+			rewritten := spMemOffsetRef.ReplaceAllString(inst, fmt.Sprintf("[sp, #%d]", newOff))
+			out = append(out, "\t"+rewritten)
+			continue
+		}
+		return fnLines, 0, false
+	}
+	return out, cFrameSize, true
+}
+
+func preprocessAssembly(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	var out []string
+	hoisted := make(map[string]int)
+
+	inDataSection := false
+	currentFunc := ""
+	var fnBuf []string
+
+	flushFunc := func() {
+		if currentFunc == "" {
+			return
+		}
+		rewritten, frameSize, ok := hoistFunctionStackFrame(fnBuf)
+		if ok {
+			hoisted[currentFunc] = frameSize
+		}
+		out = append(out, rewritten...)
+		currentFunc = ""
+		fnBuf = nil
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ".section") {
+			flushFunc()
+			inDataSection = strings.Contains(trimmed, ".rodata") || strings.Contains(trimmed, ".data") || strings.Contains(trimmed, ".sdata")
+			out = append(out, line)
+			continue
+		}
+		if trimmed == ".text" {
+			flushFunc()
+			inDataSection = false
+			out = append(out, line)
+			continue
+		}
+		if strings.HasPrefix(trimmed, ".Lfunc_end") {
+			flushFunc()
+			out = append(out, line)
+			continue
+		}
+		if !inDataSection && nameLine.MatchString(line) {
+			name, _, _ := strings.Cut(line, ":")
+			if !strings.HasPrefix(name, ".") {
+				flushFunc()
+				currentFunc = name
+				out = append(out, line)
+				continue
+			}
+		}
+		if currentFunc != "" {
+			fnBuf = append(fnBuf, line)
+		} else {
+			out = append(out, line)
+		}
+	}
+	flushFunc()
+
+	hoistedStack = hoisted
+	return os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o600)
 }
 
 func generateLine(line internal.Line) string {
@@ -272,7 +542,12 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if offset%8 != 0 {
 			offset += 8 - offset%8
 		}
-		stackOffset := 0
+		cFrameSize, isHoisted := hoistedStack[function.Name]
+		stackBase := 0
+		if isHoisted {
+			stackBase = arm64FrameBaseOffset + cFrameSize
+		}
+		stackOffset := stackBase
 		if len(stack) > 0 {
 			for _, arg := range stack {
 				fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
@@ -287,7 +562,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		// Reserve a nonzero frame when the function body uses SP so the Go assembler
 		// allocates a frame and protects the caller's FP.
 		if usesStackPointer(function.Lines) {
-			stackOffset = max(stackOffset, 16)
+			stackOffset = max(stackOffset, arm64FrameBaseOffset)
 		}
 		if stackOffset%8 != 0 {
 			stackOffset += 8 - stackOffset%8
