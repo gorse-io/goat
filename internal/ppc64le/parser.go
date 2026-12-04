@@ -31,8 +31,10 @@ var (
 	nameLine         = regexp.MustCompile(`^\w+:.*$`)
 	dataNameLine     = regexp.MustCompile(`^[.\w$]+:.*$`)
 	labelLine        = regexp.MustCompile(`^\.L[\w$]*:.*$`)
+	cfiLabelLine     = regexp.MustCompile(`^\.L(?:FB|FE|CFI|func_begin|func_end)\d+:.*$`)
 	codeLine         = regexp.MustCompile(`^\s+\w+.+$`)
 	stackRefLine     = regexp.MustCompile(`-(\d+)\(([rR]?1)\)`)
+	stackAllocLine   = regexp.MustCompile(`(?i)^stdu\s+r?1,\s*-(\d+)\(r?1\)$`)
 	stackMoveLine    = regexp.MustCompile(`^(std|ld|stw|lwz)\s+r(\d+),(-\d+)\(r1\)$`)
 	overflowLoadLine = regexp.MustCompile(`^ld\s+r(\d+),(\d+)\(r1\)$`)
 	registerLine     = regexp.MustCompile(`\br(\d+)\b`)
@@ -100,6 +102,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		pendingAnchor string
 		data          []internal.DataSymbol
 		anchors       = make(map[string]string)
+		cfi           = internal.NewCFIStackTracker(0)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -145,6 +148,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			continue
 		case anchorSetLine.MatchString(trimmed):
 			pendingAnchor = anchorSetLine.FindStringSubmatch(trimmed)[1]
+		case cfi.Update(line):
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		case attributeLine.MatchString(line):
 			continue
 		case nameLine.MatchString(line):
@@ -162,7 +170,10 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
+		case cfiLabelLine.MatchString(line):
+			continue
 		case labelLine.MatchString(line):
 			labelName = strings.TrimPrefix(strings.Split(line, ":")[0], ".")
 			lines := functions[functionName]
@@ -189,6 +200,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 	if err = scanner.Err(); err != nil {
 		return nil, nil, err
+	}
+	for name, lines := range functions {
+		if allocSize := stackAllocSize(lines); allocSize > stackSizes[name] {
+			stackSizes[name] = allocSize
+		}
 	}
 	dataSymbols = data
 	dataAnchors = anchors
@@ -285,6 +301,9 @@ func resultSize(typ string) int {
 func stackScratchSize(lines []internal.Line) int {
 	maxOffset := 0
 	for _, line := range lines {
+		if stackAllocLine.MatchString(strings.TrimSpace(line.Assembly)) {
+			continue
+		}
 		matches := stackRefLine.FindAllStringSubmatch(line.Assembly, -1)
 		for _, match := range matches {
 			offset := 0
@@ -297,6 +316,19 @@ func stackScratchSize(lines []internal.Line) int {
 		maxOffset += 8 - maxOffset%8
 	}
 	return maxOffset
+}
+
+func stackAllocSize(lines []internal.Line) int {
+	size := 0
+	for _, line := range lines {
+		if m := stackAllocLine.FindStringSubmatch(strings.TrimSpace(line.Assembly)); m != nil {
+			alloc := 0
+			if _, err := fmt.Sscanf(m[1], "%d", &alloc); err == nil && alloc > 0 {
+				size += alloc
+			}
+		}
+	}
+	return size
 }
 
 func returnBranch(asm string) (string, bool) {
@@ -516,6 +548,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 		scratchSize := stackScratchSize(function.Lines)
 		frameSize := scratchSize
+		goFrame := 0
+		if frameSize > 0 {
+			goFrame = frameSize + ppc64LinkageSize
+		}
+		if err := internal.CheckStackSize(function.Name, goFrame+function.StackSize, internal.StackNosplitBase); err != nil {
+			return err
+		}
 		returnLabel := fmt.Sprintf("%s_return", function.Name)
 		overflowOffsetMap := make(map[int]overflowParam)
 

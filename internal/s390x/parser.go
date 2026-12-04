@@ -100,6 +100,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		dataName     string
 		dataSection  bool
 		data         []internal.DataSymbol
+		cfi          = internal.NewCFIStackTracker(callerStackAreaSize)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -136,6 +137,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			return false
 		}():
 			continue
+		case cfi.Update(line):
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		case attributeLine.MatchString(line):
 			continue
 		case nameLine.MatchString(line):
@@ -149,6 +155,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
 		case labelLine.MatchString(line):
 			labelName = strings.TrimPrefix(strings.Split(line, ":")[0], ".")
@@ -160,12 +167,12 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			}
 		case codeLine.MatchString(line):
 			asm := sanitizeAsm(line)
-			if strings.HasPrefix(asm, "aghi") && strings.Contains(asm, "%r15") {
+			if (strings.HasPrefix(asm, "aghi") || strings.HasPrefix(asm, "agfi")) && strings.Contains(asm, "%r15") {
 				fields := strings.FieldsFunc(asm, func(r rune) bool {
 					return unicode.IsSpace(r) || r == ','
 				})
 				if len(fields) >= 3 && strings.HasPrefix(fields[2], "-") {
-					if size, convErr := strconv.Atoi(strings.TrimPrefix(fields[2], "-")); convErr == nil {
+					if size, convErr := strconv.Atoi(strings.TrimPrefix(fields[2], "-")); convErr == nil && size > stackSizes[functionName] {
 						stackSizes[functionName] = size
 					}
 				}
@@ -352,6 +359,9 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		resultOffset := offset
 		argSize := resultOffset + resultSize(function.Type)
 
+		if err := internal.CheckStackSize(function.Name, function.StackSize, internal.StackNosplitBase); err != nil {
+			return err
+		}
 		frameSize := callerStackAreaSize + len(stack)*8
 		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
 			function.Name, frameSize, argSize)

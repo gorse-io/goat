@@ -150,11 +150,11 @@ func (t *TranslateUnit) compile(args ...string) error {
 	args = append(args, "-fno-jump-tables")
 	if t.Target.GOARCH == "ppc64le" {
 		args = append(args, "-finline-limit=1000",
-			"-fno-asynchronous-unwind-tables", "-fno-exceptions", "-fno-builtin",
+			"-fasynchronous-unwind-tables", "-fno-exceptions", "-fno-builtin",
 			"-ffixed-r0", "-ffixed-r30")
 	} else {
 		args = append(args, "-mllvm", "-inline-threshold=1000",
-			"-fno-asynchronous-unwind-tables", "-fno-exceptions", "-fno-rtti", "-fno-builtin")
+			"-fasynchronous-unwind-tables", "-fno-exceptions", "-fno-rtti", "-fno-builtin")
 	}
 	args = append(args, t.Target.ClangOptions...)
 	clangPath := GetClangPath()

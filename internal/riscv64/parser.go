@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -33,10 +34,12 @@ var (
 	labelLine     = regexp.MustCompile(`^\.\w+_\d+:.*$`)
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 
-	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	auipcLine  = regexp.MustCompile(`^auipc\s+([a-z0-9]+), %pcrel_hi\(([.A-Za-z_][.A-Za-z0-9_$]*)\)$`)
-	pcrelLine  = regexp.MustCompile(`^addi\s+([a-z0-9]+), ([a-z0-9]+), %pcrel_lo\(.+\)$`)
+	symbolLine    = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine      = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	auipcLine     = regexp.MustCompile(`^auipc\s+([a-z0-9]+), %pcrel_hi\(([.A-Za-z_][.A-Za-z0-9_$]*)\)$`)
+	pcrelLine     = regexp.MustCompile(`^addi\s+([a-z0-9]+), ([a-z0-9]+), %pcrel_lo\(.+\)$`)
+	addiSPImmLine = regexp.MustCompile(`^addi\s+sp,\s*sp,\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))(?:\s+#.*)?$`)
+	andiSPImmLine = regexp.MustCompile(`^andi\s+sp,\s*sp,\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))(?:\s+#.*)?$`)
 
 	registers   = []string{"A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"}
 	fpRegisters = []string{"FA0", "FA1", "FA2", "FA3", "FA4", "FA5", "FA6", "FA7"}
@@ -142,6 +145,36 @@ func generateLine(line internal.Line) string {
 	return builder.String()
 }
 
+func estimateStackUsage(lines []internal.Line) int {
+	depth, maxDepth := 0, 0
+	for _, line := range lines {
+		asm := line.Assembly
+		switch {
+		case addiSPImmLine.MatchString(asm):
+			m := addiSPImmLine.FindStringSubmatch(asm)
+			if n, err := strconv.ParseInt(m[1], 0, 64); err == nil {
+				if n < 0 {
+					depth += int(-n)
+				} else {
+					depth = max(0, depth-int(n))
+				}
+			}
+		case andiSPImmLine.MatchString(asm):
+			m := andiSPImmLine.FindStringSubmatch(asm)
+			if n, err := strconv.ParseInt(m[1], 0, 64); err == nil && n < 0 {
+				align := int(-n)
+				if align > 16 {
+					depth += align - 16
+				}
+			}
+		}
+		if depth > maxDepth {
+			maxDepth = depth
+		}
+	}
+	return maxDepth
+}
+
 func parseAssembly(path string) (map[string][]internal.Line, map[string]int, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -162,6 +195,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		dataName     string
 		dataSection  bool
 		data         []internal.DataSymbol
+		cfi          = internal.NewCFIStackTracker(0)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -189,6 +223,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			} else {
 				data = append(data, internal.DataSymbol{Name: dataName, Data: parsed})
 			}
+		} else if cfi.Update(line) {
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		} else if attributeLine.MatchString(line) {
 			continue
 		} else if nameLine.MatchString(line) {
@@ -202,6 +241,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
 		} else if labelLine.MatchString(line) {
 			labelName = strings.Split(line, ":")[0]
@@ -229,6 +269,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 	if err = scanner.Err(); err != nil {
 		return nil, nil, err
+	}
+	for name, lines := range functions {
+		if spSize := estimateStackUsage(lines); spSize > stackSizes[name] {
+			stackSizes[name] = spSize
+		}
 	}
 	dataSymbols = data
 	return functions, stackSizes, nil
@@ -324,6 +369,11 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 					frameSize += internal.SupportedTypes[arg.Type]
 				}
 			}
+		}
+		if err := internal.CheckStackSize(function.Name, frameSize+function.StackSize, internal.StackNosplitBase); err != nil {
+			return err
+		}
+		if len(stack) > 0 {
 			stackoffset := 0
 			for i, arg := range stack {
 				if i > 0 {

@@ -21,6 +21,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -39,6 +40,13 @@ var (
 	dataLine                = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
 	leaqRIPLine             = regexp.MustCompile(`^leaq\s+([.A-Za-z_$][A-Za-z0-9_.$]*)\(%rip\), %([a-z0-9]+)(?:\s+#.*)?$`)
 	ripRelativeDataLoadLine = regexp.MustCompile(`^([a-z0-9]+)\s+(\.[A-Za-z0-9_.$]+)\(%rip\), %([a-z0-9]+)(?:\s+#.*)?$`)
+	subRSPImmLine           = regexp.MustCompile(`^subq\s+\$(0x[0-9a-fA-F]+|[0-9]+),\s*%rsp(?:\s+#.*)?$`)
+	addRSPImmLine           = regexp.MustCompile(`^addq\s+\$(-?(?:0x[0-9a-fA-F]+|[0-9]+)),\s*%rsp(?:\s+#.*)?$`)
+	andRSPImmLine           = regexp.MustCompile(`^andq\s+\$(-(?:0x[0-9a-fA-F]+|[0-9]+)),\s*%rsp(?:\s+#.*)?$`)
+	pushqLine               = regexp.MustCompile(`^pushq\s+`)
+	popqLine                = regexp.MustCompile(`^popq\s+`)
+	movRBPToRSPLine         = regexp.MustCompile(`^movq\s+%rbp,\s*%rsp(?:\s+#.*)?$`)
+	leaveqLine              = regexp.MustCompile(`^leaveq?(?:\s+#.*)?$`)
 
 	registers    = []string{"DI", "SI", "DX", "CX", "R8", "R9"}
 	xmmRegisters = []string{"X0", "X1", "X2", "X3", "X4", "X5", "X6", "X7"}
@@ -96,6 +104,49 @@ func amd64Register(reg string) string {
 
 func dataSymbolName(name string) string {
 	return internal.GoDataSymbolName(name)
+}
+
+func estimateStackUsage(lines []internal.Line) int {
+	depth, maxDepth := 0, 0
+	for _, line := range lines {
+		asm := line.Assembly
+		switch {
+		case pushqLine.MatchString(asm):
+			depth += 8
+		case popqLine.MatchString(asm):
+			depth = max(0, depth-8)
+		case subRSPImmLine.MatchString(asm):
+			m := subRSPImmLine.FindStringSubmatch(asm)
+			if n, err := strconv.ParseInt(m[1], 0, 64); err == nil && n > 0 {
+				depth += int(n)
+			}
+		case addRSPImmLine.MatchString(asm):
+			m := addRSPImmLine.FindStringSubmatch(asm)
+			if n, err := strconv.ParseInt(m[1], 0, 64); err == nil {
+				if n < 0 {
+					depth += int(-n)
+				} else {
+					depth = max(0, depth-int(n))
+				}
+			}
+		case andRSPImmLine.MatchString(asm):
+			m := andRSPImmLine.FindStringSubmatch(asm)
+			if n, err := strconv.ParseInt(m[1], 0, 64); err == nil && n < 0 {
+				align := int(-n)
+				if align > 8 {
+					depth += align - 8
+				}
+			}
+		case movRBPToRSPLine.MatchString(asm):
+			depth = min(depth, 8)
+		case leaveqLine.MatchString(asm):
+			depth = 0
+		}
+		if depth > maxDepth {
+			maxDepth = depth
+		}
+	}
+	return maxDepth
 }
 
 func init() {
@@ -173,6 +224,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		dataName     string
 		dataSection  bool
 		data         []internal.DataSymbol
+		cfi          = internal.NewCFIStackTracker(8)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -200,6 +252,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			} else {
 				data = append(data, internal.DataSymbol{Name: dataName, Data: parsed})
 			}
+		} else if cfi.Update(line) {
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		} else if attributeLine.MatchString(line) {
 			continue
 		} else if nameLine.MatchString(line) {
@@ -213,6 +270,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
 		} else if labelLine.MatchString(line) {
 			labelName = strings.Split(line, ":")[0]
@@ -242,6 +300,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 	if err = scanner.Err(); err != nil {
 		return nil, nil, err
+	}
+	for name, lines := range functions {
+		if spSize := estimateStackUsage(lines); spSize > stackSizes[name] {
+			stackSizes[name] = spSize
+		}
 	}
 	dataSymbols = data
 	return functions, stackSizes, nil
@@ -352,6 +415,13 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 		if offset%8 != 0 {
 			offset += 8 - offset%8
+		}
+		wrapperStack := 0
+		if len(stack) > 0 {
+			wrapperStack = (len(stack) + 1) * 8
+		}
+		if err := internal.CheckStackSize(function.Name, wrapperStack+function.StackSize, internal.StackNosplitBase-8); err != nil {
+			return err
 		}
 		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $0-%d\n",
 			function.Name, offset+internal.SupportedTypes[function.Type])
