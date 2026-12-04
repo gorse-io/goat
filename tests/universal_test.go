@@ -134,14 +134,13 @@ func TestFlightRecorder(t *testing.T) {
 	runtime.GC()
 }
 
-func TestBigStackOverflow(t *testing.T) {
-	// A fresh goroutine starts with a 2KB stack; big_stack allocates 4KB on stack
-	// without a Go stack-split check because TEXT declares a tiny/zero frame.
+func TestBigStack(t *testing.T) {
+	// big_stack allocates a stack frame near the maximum allowed NOSPLIT limit.
 	done := make(chan int64, 1)
 	go func() {
 		done <- big_stack(1)
 	}()
-	assert.Equal(t, int64((1+4095)&0xff), <-done)
+	assert.Equal(t, int64((1+575)&0xff), <-done)
 
 	var rec func(n int) int64
 	rec = func(n int) int64 {

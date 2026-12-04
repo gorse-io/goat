@@ -31,6 +31,7 @@ var (
 	nameLine         = regexp.MustCompile(`^\w+:.*$`)
 	dataNameLine     = regexp.MustCompile(`^[.\w$]+:.*$`)
 	labelLine        = regexp.MustCompile(`^\.L[\w$]*:.*$`)
+	cfiLabelLine     = regexp.MustCompile(`^\.L(?:FB|FE|CFI|func_begin|func_end)\d+:.*$`)
 	codeLine         = regexp.MustCompile(`^\s+\w+.+$`)
 	stackRefLine     = regexp.MustCompile(`-(\d+)\(([rR]?1)\)`)
 	stackAllocLine   = regexp.MustCompile(`(?i)^stdu\s+r?1,\s*-(\d+)\(r?1\)$`)
@@ -101,6 +102,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		pendingAnchor string
 		data          []internal.DataSymbol
 		anchors       = make(map[string]string)
+		cfi           = internal.NewCFIStackTracker(0)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -146,6 +148,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			continue
 		case anchorSetLine.MatchString(trimmed):
 			pendingAnchor = anchorSetLine.FindStringSubmatch(trimmed)[1]
+		case cfi.Update(line):
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		case attributeLine.MatchString(line):
 			continue
 		case nameLine.MatchString(line):
@@ -163,7 +170,10 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
+		case cfiLabelLine.MatchString(line):
+			continue
 		case labelLine.MatchString(line):
 			labelName = strings.TrimPrefix(strings.Split(line, ":")[0], ".")
 			lines := functions[functionName]
@@ -190,6 +200,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 	if err = scanner.Err(); err != nil {
 		return nil, nil, err
+	}
+	for name, lines := range functions {
+		if allocSize := stackAllocSize(lines); allocSize > stackSizes[name] {
+			stackSizes[name] = allocSize
+		}
 	}
 	dataSymbols = data
 	dataAnchors = anchors
@@ -312,9 +327,6 @@ func stackAllocSize(lines []internal.Line) int {
 				size += alloc
 			}
 		}
-	}
-	if size%16 != 0 {
-		size += 16 - size%16
 	}
 	return size
 }
@@ -535,31 +547,24 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 			return fmt.Errorf("ppc64le function %s uses r30 but no free callee-saved register is available", function.Name)
 		}
 		scratchSize := stackScratchSize(function.Lines)
-		cStackSize := stackAllocSize(function.Lines)
-		spShift := 0
-		if cStackSize > 0 {
-			spShift = cStackSize + ppc64LinkageSize
-			if spShift%16 != 0 {
-				spShift += 16 - spShift%16
-			}
+		frameSize := scratchSize
+		goFrame := 0
+		if frameSize > 0 {
+			goFrame = frameSize + ppc64LinkageSize
 		}
-		frameSize := spShift + scratchSize
-		if frameSize%16 != 0 {
-			frameSize += 16 - frameSize%16
+		if err := internal.CheckStackSize(function.Name, goFrame+function.StackSize, internal.StackNosplitBase); err != nil {
+			return err
 		}
 		returnLabel := fmt.Sprintf("%s_return", function.Name)
 		overflowOffsetMap := make(map[int]overflowParam)
 
-		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n", function.Name, frameSize, argSize)
+		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), 4, $%d-%d\n", function.Name, frameSize, argSize)
 		builder.WriteString(body.String())
 		for _, overflow := range overflowParams {
 			originalOffset := 96 + (overflow.slot-len(registers))*8
 			overflowOffsetMap[originalOffset] = overflow
 		}
 		fmt.Fprintf(&builder, "\tMOVD $·%s(SB), R12\n", function.Name)
-		if spShift > 0 {
-			fmt.Fprintf(&builder, "\tADD $%d, R1\n", spShift)
-		}
 		for i := 0; i < len(function.Lines); i++ {
 			line := function.Lines[i]
 			if line.Assembly == "" {
@@ -572,7 +577,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 				fmt.Fprintf(&builder, "\t%s %s\n", branch, returnLabel)
 			} else if rewritten, ok := rewriteOverflowLoad(line, overflowOffsetMap, replacement, hasReplacement); ok {
 				builder.WriteString(rewritten)
-			} else if rewritten, ok := rewriteStackSpill(line.Assembly, scratchSize, replacement, hasReplacement); ok {
+			} else if rewritten, ok := rewriteStackSpill(line.Assembly, frameSize, replacement, hasReplacement); ok {
 				builder.WriteString(rewritten)
 			} else if hasReplacement {
 				if rewritten, ok := rewriteReservedRegister(line, replacement); ok {
@@ -588,10 +593,6 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 		builder.WriteString(returnLabel)
 		builder.WriteString(":\n")
-		if spShift > 0 {
-			fmt.Fprintf(&builder, "\tADD $-%d, R1\n", spShift)
-		}
-		builder.WriteString("\tXOR R0, R0\n")
 		if function.Type != "void" {
 			switch function.Type {
 			case "int64_t", "long":

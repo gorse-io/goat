@@ -35,13 +35,19 @@ var (
 	codeLine      = regexp.MustCompile(`^\s+\w+.+$`)
 	jmpLine       = regexp.MustCompile(`^(b|b\.\w{2})\t\.\w+_\d+$`)
 
-	symbolLine   = regexp.MustCompile(`^\w+\s+<\w+>:$`)
-	dataLine     = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
-	adrpLine     = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	lo12Line     = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
-	spRegister   = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
-	subSPImmLine = regexp.MustCompile(`^sub\s+sp,\s*sp,\s*#([0-9]+)(?:,\s*lsl\s*#12)?$`)
-	spPreIdxLine = regexp.MustCompile(`^(?:stp|str)\s+.+,\s*\[sp,\s*#-([0-9]+)\]!$`)
+	symbolLine = regexp.MustCompile(`^\w+\s+<\w+>:$`)
+	dataLine   = regexp.MustCompile(`^\w+:\s+\w+\s+.+$`)
+	adrpLine   = regexp.MustCompile(`^adrp\s+x([0-9]+), ([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	lo12Line   = regexp.MustCompile(`^add\s+x([0-9]+), x([0-9]+), :lo12:([.A-Za-z_][.A-Za-z0-9_$]*)$`)
+	spRegister = regexp.MustCompile(`(?i)\b(?:w?sp)\b`)
+
+	subSPImmLine      = regexp.MustCompile(`^sub\s+sp,\s*sp,\s*#(0x[0-9a-fA-F]+|[0-9]+)(?:,\s*lsl\s*#([0-9]+))?$`)
+	addSPImmLine      = regexp.MustCompile(`^add\s+sp,\s*sp,\s*#(0x[0-9a-fA-F]+|[0-9]+)(?:,\s*lsl\s*#([0-9]+))?$`)
+	subRegSPImmLine   = regexp.MustCompile(`^sub\s+(x[0-9]+),\s*sp,\s*#(0x[0-9a-fA-F]+|[0-9]+)(?:,\s*lsl\s*#([0-9]+))?$`)
+	andSPRegMaskLine  = regexp.MustCompile(`^and\s+sp,\s*(x[0-9]+),\s*#(0x[0-9a-fA-F]+|-?[0-9]+)$`)
+	preIndexNegSPLine = regexp.MustCompile(`\[sp,\s*#-(0x[0-9a-fA-F]+|[0-9]+)\]!`)
+	postIndexSPLine   = regexp.MustCompile(`\[sp\],\s*#(0x[0-9a-fA-F]+|[0-9]+)$`)
+	movFPToSPLine     = regexp.MustCompile(`^mov\s+sp,\s*x29$`)
 
 	registers   = []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"}
 	fpRegisters = []string{"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}
@@ -64,29 +70,65 @@ func usesStackPointer(lines []internal.Line) bool {
 	return false
 }
 
+func parseShiftedImm(valStr, shiftStr string) int {
+	n, err := strconv.ParseInt(valStr, 0, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	if shiftStr != "" {
+		if shift, err := strconv.Atoi(shiftStr); err == nil && shift > 0 {
+			n <<= shift
+		}
+	}
+	return int(n)
+}
+
 func estimateStackUsage(lines []internal.Line) int {
-	size := 0
+	depth, maxDepth := 0, 0
+	pendingSub := make(map[string]int)
 	for _, line := range lines {
-		if len(line.Labels) > 0 || jmpLine.MatchString(line.Assembly) || line.Assembly == "ret" {
-			break
-		}
-		if m := subSPImmLine.FindStringSubmatch(line.Assembly); m != nil {
-			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-				if strings.Contains(line.Assembly, "lsl #12") {
-					n <<= 12
+		asm := line.Assembly
+		switch {
+		case subSPImmLine.MatchString(asm):
+			m := subSPImmLine.FindStringSubmatch(asm)
+			depth += parseShiftedImm(m[1], m[2])
+		case addSPImmLine.MatchString(asm):
+			m := addSPImmLine.FindStringSubmatch(asm)
+			depth = max(0, depth-parseShiftedImm(m[1], m[2]))
+		case subRegSPImmLine.MatchString(asm):
+			m := subRegSPImmLine.FindStringSubmatch(asm)
+			pendingSub[m[1]] = parseShiftedImm(m[2], m[3])
+		case andSPRegMaskLine.MatchString(asm):
+			m := andSPRegMaskLine.FindStringSubmatch(asm)
+			if n, ok := pendingSub[m[1]]; ok {
+				depth += n
+				delete(pendingSub, m[1])
+			}
+			if mask, err := strconv.ParseUint(m[2], 0, 64); err == nil {
+				align := int(^mask + 1)
+				if align > 16 {
+					depth += align - 16
 				}
-				size += n
+			} else if signedMask, err := strconv.ParseInt(m[2], 0, 64); err == nil && signedMask < 0 {
+				align := int(-signedMask)
+				if align > 16 {
+					depth += align - 16
+				}
 			}
-		} else if m := spPreIdxLine.FindStringSubmatch(line.Assembly); m != nil {
-			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-				size += n
-			}
+		case preIndexNegSPLine.MatchString(asm):
+			m := preIndexNegSPLine.FindStringSubmatch(asm)
+			depth += parseShiftedImm(m[1], "")
+		case postIndexSPLine.MatchString(asm):
+			m := postIndexSPLine.FindStringSubmatch(asm)
+			depth = max(0, depth-parseShiftedImm(m[1], ""))
+		case movFPToSPLine.MatchString(asm):
+			depth = min(depth, 16)
+		}
+		if depth > maxDepth {
+			maxDepth = depth
 		}
 	}
-	if size%16 != 0 {
-		size += 16 - size%16
-	}
-	return size
+	return maxDepth
 }
 
 func init() {
@@ -149,6 +191,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 		dataName     string
 		dataSection  bool
 		data         []internal.DataSymbol
+		cfi          = internal.NewCFIStackTracker(0)
 	)
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -176,6 +219,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 			} else {
 				data = append(data, internal.DataSymbol{Name: dataName, Data: parsed})
 			}
+		} else if cfi.Update(line) {
+			if functionName != "" && cfi.Max() > stackSizes[functionName] {
+				stackSizes[functionName] = cfi.Max()
+			}
+			continue
 		} else if attributeLine.MatchString(line) {
 			continue
 		} else if nameLine.MatchString(line) {
@@ -189,6 +237,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				functionName = name
 				functions[functionName] = make([]internal.Line, 0)
 				labelName = ""
+				cfi.Reset()
 			}
 		} else if labelLine.MatchString(line) {
 			labelName = strings.Split(line, ":")[0]
@@ -216,6 +265,11 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 	if err = scanner.Err(); err != nil {
 		return nil, nil, err
+	}
+	for name, lines := range functions {
+		if spSize := estimateStackUsage(lines); spSize > stackSizes[name] {
+			stackSizes[name] = spSize
+		}
 	}
 	dataSymbols = data
 	return functions, stackSizes, nil
@@ -300,15 +354,7 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if offset%8 != 0 {
 			offset += 8 - offset%8
 		}
-		cStackSize := estimateStackUsage(function.Lines)
-		spShift := 0
-		if cStackSize > 0 {
-			spShift = 16 + cStackSize
-			if spShift%16 != 0 {
-				spShift += 16 - spShift%16
-			}
-		}
-		stackOffset := spShift
+		stackOffset := 0
 		if len(stack) > 0 {
 			for _, arg := range stack {
 				fmt.Fprintf(&argsBuilder, "\tMOVD %s+%d(FP), R8\n", arg.Name, arg.FPOffset)
@@ -328,21 +374,32 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		if stackOffset%8 != 0 {
 			stackOffset += 8 - stackOffset%8
 		}
+		goFrame := 0
+		if stackOffset > 0 {
+			goFrame = stackOffset + 8
+			switch goFrame % 16 {
+			case 8:
+				goFrame += 8
+			case 0:
+				goFrame += 16
+			}
+		}
+		uncheckedStack := function.StackSize
+		if goFrame < internal.StackSmall {
+			uncheckedStack += goFrame
+		}
+		if err := internal.CheckStackSize(function.Name, uncheckedStack, internal.StackNosplitBase-8); err != nil {
+			return err
+		}
 		fmt.Fprintf(&builder, "\nTEXT ·%v(SB), $%d-%d\n",
 			function.Name, stackOffset, offset+resultSize)
 		builder.WriteString(argsBuilder.String())
-		if spShift > 0 {
-			fmt.Fprintf(&builder, "\tADD $%d, RSP\n", spShift)
-		}
 		for _, line := range function.Lines {
 			for _, label := range line.Labels {
 				builder.WriteString(label)
 				builder.WriteString(":\n")
 			}
 			if line.Assembly == "ret" {
-				if spShift > 0 {
-					fmt.Fprintf(&builder, "\tSUB $%d, RSP\n", spShift)
-				}
 				if function.Type != "void" {
 					switch function.Type {
 					case "int64_t", "long":
