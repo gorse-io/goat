@@ -133,3 +133,8 @@ func TestFlightRecorder(t *testing.T) {
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
 }
+
+func TestLoong64FPImmediate(t *testing.T) {
+	// Expected: 10 + 16 + 24 + 32 + 40 = 122
+	assert.Equal(t, int64(122), loong_fp_imm(10))
+}

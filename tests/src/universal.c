@@ -187,3 +187,13 @@ long base64_encode(const unsigned char *src, long n, char *dst)
 
     return j;
 }
+
+long loong_fp_imm(long a)
+{
+    volatile unsigned char buf[32];
+    for (int i = 0; i < 32; i++)
+    {
+        buf[i] = (unsigned char)(a + i);
+    }
+    return (long)buf[0] + (long)buf[6] + (long)buf[14] + (long)buf[22] + (long)buf[30];
+}
