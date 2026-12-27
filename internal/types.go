@@ -14,6 +14,7 @@
 package internal
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,10 +125,7 @@ func (t *TranslateUnit) convertClangFunction(node *clangASTNode) (Function, bool
 		}
 		paramType, isPointer := parseClangQualType(child.Type.QualType)
 		if _, ok := SupportedTypes[paramType]; !ok && !isPointer {
-			line := child.Loc.Line
-			if line == 0 {
-				line = node.Loc.Line
-			}
+			line := cmp.Or(child.Loc.Line, node.Loc.Line)
 			return Function{}, false, fmt.Errorf("%v:%v:1: error: unsupported type: %v", t.Source, line+t.Offset, paramType)
 		}
 		name := child.Name
@@ -135,11 +133,9 @@ func (t *TranslateUnit) convertClangFunction(node *clangASTNode) (Function, bool
 			name = fmt.Sprintf("arg%d", len(params)+1)
 		}
 		params = append(params, Parameter{
-			Name: name,
-			ParameterType: ParameterType{
-				Type:    paramType,
-				Pointer: isPointer,
-			},
+			Name:    name,
+			Type:    paramType,
+			Pointer: isPointer,
 		})
 	}
 
@@ -173,12 +169,8 @@ func clangFunctionReturnType(node *clangASTNode) string {
 	if node.Type == nil {
 		return ""
 	}
-	qualType := node.Type.QualType
-	idx := strings.IndexRune(qualType, '(')
-	if idx == -1 {
-		return strings.TrimSpace(qualType)
-	}
-	return strings.TrimSpace(qualType[:idx])
+	returnType, _, _ := strings.Cut(node.Type.QualType, "(")
+	return strings.TrimSpace(returnType)
 }
 
 func parseClangQualType(qualType string) (string, bool) {

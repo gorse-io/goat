@@ -25,7 +25,6 @@ import (
 	"unicode"
 
 	"github.com/gorse-io/goat/internal"
-	"github.com/klauspost/asmfmt"
 )
 
 var (
@@ -47,14 +46,14 @@ var (
 
 func amd64Register(reg string) string {
 	reg = strings.TrimPrefix(reg, "%")
-	if strings.HasPrefix(reg, "xmm") {
-		return "X" + strings.TrimPrefix(reg, "xmm")
+	if after, ok := strings.CutPrefix(reg, "xmm"); ok {
+		return "X" + after
 	}
-	if strings.HasPrefix(reg, "ymm") {
-		return "Y" + strings.TrimPrefix(reg, "ymm")
+	if after, ok := strings.CutPrefix(reg, "ymm"); ok {
+		return "Y" + after
 	}
-	if strings.HasPrefix(reg, "zmm") {
-		return "Z" + strings.TrimPrefix(reg, "zmm")
+	if after, ok := strings.CutPrefix(reg, "zmm"); ok {
+		return "Z" + after
 	}
 	switch reg {
 	case "rax", "eax", "ax", "al":
@@ -215,7 +214,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				labelName = ""
 			}
 		} else if labelLine.MatchString(line) {
-			labelName = strings.Split(line, ":")[0]
+			labelName, _, _ = strings.Cut(line, ":")
 			labelName = labelName[1:]
 			lines := functions[functionName]
 			if len(lines) > 0 && lines[len(lines)-1].Assembly == "" {
@@ -249,7 +248,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 func sanitizeAsm(asm string) string {
 	asm = strings.TrimSpace(asm)
-	asm = strings.Split(asm, "//")[0]
+	asm, _, _ = strings.Cut(asm, "//")
 	asm = strings.TrimSpace(asm)
 	return asm
 }
@@ -262,8 +261,8 @@ func parseObjectDump(dump string, functions map[string][]internal.Line) error {
 	for i, line := range strings.Split(dump, "\n") {
 		line = strings.TrimSpace(line)
 		if symbolLine.MatchString(line) {
-			functionName = strings.Split(line, "<")[1]
-			functionName = strings.Split(functionName, ">")[0]
+			_, functionName, _ = strings.Cut(line, "<")
+			functionName = strings.TrimSuffix(functionName, ">:")
 			lineNumber = 0
 		} else if dataLine.MatchString(line) {
 			data := strings.Split(line, ":")[1]
@@ -394,21 +393,5 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 	}
 
-	// write file
-	f, err := os.Create(goAssemblyPath)
-	if err != nil {
-		return err
-	}
-	defer func(f *os.File) {
-		if err = f.Close(); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}(f)
-	bytes, err := asmfmt.Format(strings.NewReader(builder.String()))
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(bytes)
-	return err
+	return internal.WriteGoAssembly(goAssemblyPath, builder.String())
 }
