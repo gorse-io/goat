@@ -133,3 +133,25 @@ func TestFlightRecorder(t *testing.T) {
 	assert.Equal(t, int64(3), add(1, 2))
 	runtime.GC()
 }
+
+func TestBigStack(t *testing.T) {
+	// big_stack allocates a stack frame near the maximum allowed NOSPLIT limit.
+	done := make(chan int64, 1)
+	go func() {
+		done <- big_stack(1)
+	}()
+	assert.Equal(t, int64((1+575)&0xff), <-done)
+
+	var rec func(n int) int64
+	rec = func(n int) int64 {
+		var pad [128]byte
+		pad[0] = byte(n)
+		if n == 0 {
+			return big_stack(int64(pad[0]))
+		}
+		return rec(n-1) + int64(pad[0])
+	}
+	for depth := 1; depth < 40; depth++ {
+		_ = rec(depth)
+	}
+}
