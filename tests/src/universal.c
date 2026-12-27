@@ -187,3 +187,14 @@ long base64_encode(const unsigned char *src, long n, char *dst)
 
     return j;
 }
+
+long spin_stack(long x1, long x2, long x3, long x4, long x5,
+                long x6, long x7, long x8, long x9, long n)
+{
+    volatile long s = x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9;
+    for (long i = 0; i < n; i++)
+    {
+        s += i;
+    }
+    return s;
+}
