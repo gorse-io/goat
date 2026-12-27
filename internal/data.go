@@ -43,7 +43,7 @@ func GoDataSymbolName(name string) string {
 
 // ParseDataDirective parses data directives that embed literal bytes in
 // compiler-generated assembly output.
-func ParseDataDirective(line string, byteOrder binary.ByteOrder) ([]byte, bool, error) {
+func ParseDataDirective(line string, byteOrder binary.AppendByteOrder) ([]byte, bool, error) {
 	line = strings.TrimSpace(line)
 	fields := strings.Fields(line)
 	if len(fields) > 0 {
@@ -100,7 +100,7 @@ func ParseDataDirective(line string, byteOrder binary.ByteOrder) ([]byte, bool, 
 				return nil, false, fmt.Errorf("invalid %s directive: %s", fields[0], line)
 			}
 			var data []byte
-			for _, value := range strings.Split(values, ",") {
+			for value := range strings.SplitSeq(values, ",") {
 				value = strings.TrimSpace(value)
 				var parsed uint64
 				var err error
@@ -114,18 +114,16 @@ func ParseDataDirective(line string, byteOrder binary.ByteOrder) ([]byte, bool, 
 				if err != nil {
 					return nil, false, nil
 				}
-				encoded := make([]byte, size)
 				switch size {
 				case 1:
-					encoded[0] = byte(parsed)
+					data = append(data, byte(parsed))
 				case 2:
-					byteOrder.PutUint16(encoded, uint16(parsed))
+					data = byteOrder.AppendUint16(data, uint16(parsed))
 				case 4:
-					byteOrder.PutUint32(encoded, uint32(parsed))
+					data = byteOrder.AppendUint32(data, uint32(parsed))
 				case 8:
-					byteOrder.PutUint64(encoded, parsed)
+					data = byteOrder.AppendUint64(data, parsed)
 				}
-				data = append(data, encoded...)
 			}
 			return data, true, nil
 		}

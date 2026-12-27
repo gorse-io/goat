@@ -25,7 +25,6 @@ import (
 	"unicode"
 
 	"github.com/gorse-io/goat/internal"
-	"github.com/klauspost/asmfmt"
 )
 
 const callerStackAreaSize = 160
@@ -68,7 +67,7 @@ func generateLine(line internal.Line) string {
 		return builder.String()
 	}
 	builder.WriteString("\t")
-	for i := 0; i < len(line.Binary); i++ {
+	for i := range len(line.Binary) {
 		if i > 0 {
 			builder.WriteString("\n\t")
 		}
@@ -151,7 +150,8 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				labelName = ""
 			}
 		case labelLine.MatchString(line):
-			labelName = strings.TrimPrefix(strings.Split(line, ":")[0], ".")
+			labelName, _, _ = strings.Cut(line, ":")
+			labelName = strings.TrimPrefix(labelName, ".")
 			lines := functions[functionName]
 			if len(lines) > 0 && lines[len(lines)-1].Assembly == "" {
 				lines[len(lines)-1].Labels = append(lines[len(lines)-1].Labels, labelName)
@@ -193,7 +193,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 
 func sanitizeAsm(asm string) string {
 	asm = strings.TrimSpace(asm)
-	asm = strings.Split(asm, "//")[0]
+	asm, _, _ = strings.Cut(asm, "//")
 	asm = strings.TrimSpace(asm)
 	return asm
 }
@@ -207,8 +207,8 @@ func parseObjectDump(dump string, functions map[string][]internal.Line) error {
 		line = strings.TrimSpace(line)
 		switch {
 		case symbolLine.MatchString(line):
-			functionName = strings.Split(line, "<")[1]
-			functionName = strings.Split(functionName, ">")[0]
+			_, functionName, _ = strings.Cut(line, "<")
+			functionName = strings.TrimSuffix(functionName, ">:")
 			lineNumber = 0
 		case dataLine.MatchString(line):
 			data := strings.TrimSpace(strings.Split(line, ":")[1])
@@ -389,20 +389,5 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 	}
 
-	f, err := os.Create(goAssemblyPath)
-	if err != nil {
-		return err
-	}
-	defer func(f *os.File) {
-		if err = f.Close(); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}(f)
-	bytes, err := asmfmt.Format(strings.NewReader(builder.String()))
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(bytes)
-	return err
+	return internal.WriteGoAssembly(goAssemblyPath, builder.String())
 }

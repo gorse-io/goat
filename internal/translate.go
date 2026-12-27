@@ -15,6 +15,7 @@ package internal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,8 +24,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
+
+	"github.com/klauspost/asmfmt"
 )
 
 var SupportedTypes = map[string]int{
@@ -85,14 +88,14 @@ func (t *TranslateUnit) ParseSource() ([]Function, error) {
 	if err := t.collectClangFunctions(&root, &functions); err != nil {
 		return nil, err
 	}
-	sort.Slice(functions, func(i, j int) bool {
-		return functions[i].Position < functions[j].Position
+	slices.SortFunc(functions, func(a, b Function) int {
+		return cmp.Compare(a.Position, b.Position)
 	})
 	return functions, nil
 }
 
 func (t *TranslateUnit) GenerateGoStubs(functions []Function) error {
-	var builder strings.Builder
+	var builder bytes.Buffer
 	builder.WriteString(t.Target.BuildTags)
 	builder.WriteString(t.Header())
 	fmt.Fprintf(&builder, "package %v\n", t.Package)
@@ -132,18 +135,16 @@ func (t *TranslateUnit) GenerateGoStubs(functions []Function) error {
 		builder.WriteRune('\n')
 	}
 
-	f, err := os.Create(t.Go)
+	return os.WriteFile(t.Go, builder.Bytes(), 0o666)
+}
+
+// WriteGoAssembly formats the generated assembly before opening the output file.
+func WriteGoAssembly(path, assembly string) error {
+	data, err := asmfmt.Format(strings.NewReader(assembly))
 	if err != nil {
 		return err
 	}
-	defer func(f *os.File) {
-		if err = f.Close(); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}(f)
-	_, err = f.WriteString(builder.String())
-	return err
+	return os.WriteFile(path, data, 0o666)
 }
 
 func (t *TranslateUnit) compile(args ...string) error {
@@ -243,7 +244,7 @@ func FetchVersion(command string) string {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	version = strings.Split(version, "\n")[0]
+	version, _, _ = strings.Cut(version, "\n")
 	loc := regexp.MustCompile(`\d`).FindStringIndex(version)
 	if loc == nil {
 		_, _ = fmt.Fprintln(os.Stderr, "failed to fetch version")
@@ -273,11 +274,7 @@ func SetVerbose(v bool) {
 // If the CLANG environment variable is set, it uses that path;
 // otherwise, it defaults to "clang".
 func GetClangPath() string {
-	path := os.Getenv("CLANG")
-	if path != "" {
-		return path
-	}
-	return "clang"
+	return cmp.Or(os.Getenv("CLANG"), "clang")
 }
 
 // GetObjdumpPath returns the path to the target-specific objdump executable.

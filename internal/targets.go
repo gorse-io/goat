@@ -14,7 +14,8 @@
 package internal
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 )
 
@@ -50,10 +51,5 @@ func LookupTarget(name string) (Target, bool) {
 func TargetNames() []string {
 	targetMu.RLock()
 	defer targetMu.RUnlock()
-	names := make([]string, 0, len(targets))
-	for name := range targets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(targets))
 }

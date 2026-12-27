@@ -24,7 +24,6 @@ import (
 	"unicode"
 
 	"github.com/gorse-io/goat/internal"
-	"github.com/klauspost/asmfmt"
 )
 
 var (
@@ -263,7 +262,7 @@ func parseAssembly(path string) (map[string][]internal.Line, map[string]int, err
 				labelName = ""
 			}
 		} else if labelLine.MatchString(line) {
-			labelName = strings.Split(line, ":")[0]
+			labelName, _, _ = strings.Cut(line, ":")
 			labelName = labelName[1:]
 			lines := functions[functionName]
 			if len(lines) == 1 || lines[len(lines)-1].Assembly != "" {
@@ -301,8 +300,8 @@ func parseObjectDump(dump string, functions map[string][]internal.Line) error {
 	for i, line := range strings.Split(dump, "\n") {
 		line = strings.TrimSpace(line)
 		if symbolLine.MatchString(line) {
-			functionName = strings.Split(line, "<")[1]
-			functionName = strings.Split(functionName, ">")[0]
+			_, functionName, _ = strings.Cut(line, "<")
+			functionName = strings.TrimSuffix(functionName, ">:")
 			lineNumber = 0
 		} else if dataLine.MatchString(line) {
 			data := strings.Split(line, ":")[1]
@@ -439,21 +438,5 @@ func generateGoAssembly(buildTags string, header string, goAssemblyPath string, 
 		}
 	}
 
-	// write file
-	f, err := os.Create(goAssemblyPath)
-	if err != nil {
-		return err
-	}
-	defer func(f *os.File) {
-		if err = f.Close(); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}(f)
-	bytes, err := asmfmt.Format(strings.NewReader(builder.String()))
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(bytes)
-	return err
+	return internal.WriteGoAssembly(goAssemblyPath, builder.String())
 }
