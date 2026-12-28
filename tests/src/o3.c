@@ -20,22 +20,23 @@ float indirect_jump(const float *lhs, const float *rhs, long size)
     return result;
 }
 
-long register_pressure(const long *a)
+long register_pressure(const long *a, long iterations)
 {
-    long v0 = a[0], v1 = a[1], v2 = a[2], v3 = a[3], v4 = a[4], v5 = a[5], v6 = a[6], v7 = a[7],
-         v8 = a[8], v9 = a[9], v10 = a[10], v11 = a[11], v12 = a[12], v13 = a[13], v14 = a[14], v15 = a[15],
-         v16 = a[16], v17 = a[17], v18 = a[18], v19 = a[19], v20 = a[20], v21 = a[21], v22 = a[22], v23 = a[23],
-         v24 = a[24], v25 = a[25], v26 = a[26], v27 = a[27];
-    for (int i = 0; i < 10; i++)
+    unsigned long v0 = a[0], v1 = a[1], v2 = a[2], v3 = a[3], v4 = a[4], v5 = a[5], v6 = a[6], v7 = a[7],
+                  v8 = a[8], v9 = a[9], v10 = a[10], v11 = a[11], v12 = a[12], v13 = a[13], v14 = a[14], v15 = a[15],
+                  v16 = a[16], v17 = a[17], v18 = a[18], v19 = a[19], v20 = a[20], v21 = a[21], v22 = a[22], v23 = a[23],
+                  v24 = a[24], v25 = a[25], v26 = a[26], v27 = a[27];
+    for (long i = 0; i < iterations; i++)
     {
-        v0 ^= v1 + i; v1 ^= v2 + i; v2 ^= v3 + i; v3 ^= v4 + i;
-        v4 ^= v5 + i; v5 ^= v6 + i; v6 ^= v7 + i; v7 ^= v8 + i;
-        v8 ^= v9 + i; v9 ^= v10 + i; v10 ^= v11 + i; v11 ^= v12 + i;
-        v12 ^= v13 + i; v13 ^= v14 + i; v14 ^= v15 + i; v15 ^= v16 + i;
-        v16 ^= v17 + i; v17 ^= v18 + i; v18 ^= v19 + i; v19 ^= v20 + i;
-        v20 ^= v21 + i; v21 ^= v22 + i; v22 ^= v23 + i; v23 ^= v24 + i;
-        v24 ^= v25 + i; v25 ^= v26 + i; v26 ^= v27 + i; v27 ^= v0 + i;
+        unsigned long u = (unsigned long)i;
+        v0 = v0 * 3 + (v1 ^ u); v1 = v1 * 5 + (v2 ^ u); v2 = v2 * 7 + (v3 ^ u); v3 = v3 * 11 + (v4 ^ u);
+        v4 = v4 * 13 + (v5 ^ u); v5 = v5 * 17 + (v6 ^ u); v6 = v6 * 19 + (v7 ^ u); v7 = v7 * 23 + (v8 ^ u);
+        v8 = v8 * 29 + (v9 ^ u); v9 = v9 * 31 + (v10 ^ u); v10 = v10 * 37 + (v11 ^ u); v11 = v11 * 41 + (v12 ^ u);
+        v12 = v12 * 43 + (v13 ^ u); v13 = v13 * 47 + (v14 ^ u); v14 = v14 * 53 + (v15 ^ u); v15 = v15 * 59 + (v16 ^ u);
+        v16 = v16 * 61 + (v17 ^ u); v17 = v17 * 67 + (v18 ^ u); v18 = v18 * 71 + (v19 ^ u); v19 = v19 * 73 + (v20 ^ u);
+        v20 = v20 * 79 + (v21 ^ u); v21 = v21 * 83 + (v22 ^ u); v22 = v22 * 89 + (v23 ^ u); v23 = v23 * 97 + (v24 ^ u);
+        v24 = v24 * 101 + (v25 ^ u); v25 = v25 * 103 + (v26 ^ u); v26 = v26 * 107 + (v27 ^ u); v27 = v27 * 109 + (v0 ^ u);
     }
-    return v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 +
-           v14 + v15 + v16 + v17 + v18 + v19 + v20 + v21 + v22 + v23 + v24 + v25 + v26 + v27;
+    return (long)(v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 +
+                  v14 + v15 + v16 + v17 + v18 + v19 + v20 + v21 + v22 + v23 + v24 + v25 + v26 + v27);
 }

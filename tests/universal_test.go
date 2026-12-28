@@ -1,16 +1,23 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
+	"runtime/debug"
+	"runtime/pprof"
 	"runtime/trace"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAdd(t *testing.T) {
@@ -134,24 +141,122 @@ func TestFlightRecorder(t *testing.T) {
 	runtime.GC()
 }
 
+func expectedRegisterPressure(a []int64, iterations int64) int64 {
+	primes := [28]uint64{
+		3, 5, 7, 11, 13, 17, 19, 23,
+		29, 31, 37, 41, 43, 47, 53, 59,
+		61, 67, 71, 73, 79, 83, 89, 97,
+		101, 103, 107, 109,
+	}
+	var v [28]uint64
+	for i := range v {
+		v[i] = uint64(a[i])
+	}
+	for i := range iterations {
+		u := uint64(i)
+		for j := range 27 {
+			v[j] = v[j]*primes[j] + (v[j+1] ^ u)
+		}
+		v[27] = v[27]*primes[27] + (v[0] ^ u)
+	}
+	var sum uint64
+	for _, x := range v {
+		sum += x
+	}
+	return int64(sum)
+}
+
+func isCgoBuild() bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range info.Settings {
+		if s.Key == "CGO_ENABLED" {
+			return s.Value == "1"
+		}
+	}
+	return false
+}
+
+func stressRegisterPressureUnderSignals(t *testing.T, input []int64) {
+	t.Helper()
+	if prev := runtime.GOMAXPROCS(0); prev < 2 {
+		runtime.GOMAXPROCS(2)
+		defer runtime.GOMAXPROCS(prev)
+	}
+
+	var profBuf bytes.Buffer
+	require.NoError(t, pprof.StartCPUProfile(&profBuf))
+
+	stopGC := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopGC:
+				return
+			default:
+				runtime.GC()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	defer func() {
+		close(stopGC)
+		wg.Wait()
+		pprof.StopCPUProfile()
+	}()
+
+	const stressIterations = 100_000
+	expected := expectedRegisterPressure(input, stressIterations)
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for calls := 0; calls < 10 || time.Now().Before(deadline); calls++ {
+		if got := register_pressure(unsafe.Pointer(&input[0]), stressIterations); got != expected {
+			t.Fatalf("register_pressure corrupted under signal delivery on call %d: got %d, want %d", calls, got, expected)
+		}
+	}
+}
+
 func TestArm64PreservesGRegister(t *testing.T) {
 	input := make([]int64, 28)
 	for i := range input {
 		input[i] = int64(i + 1)
 	}
-	_ = register_pressure(unsafe.Pointer(&input[0]))
+	assert.Equal(t, expectedRegisterPressure(input, 0), register_pressure(unsafe.Pointer(&input[0]), 0))
+	assert.Equal(t, expectedRegisterPressure(input, 10), register_pressure(unsafe.Pointer(&input[0]), 10))
 	if runtime.GOARCH != "arm64" {
 		return
 	}
+
+	// Deliver asynchronous SIGPROF (CPU profiler) and SIGURG (GC preemption)
+	// signals while register_pressure is executing under high register pressure.
+	stressRegisterPressureUnderSignals(t, input)
+	if os.Getenv("GOAT_TEST_NOCGO") == "1" {
+		return
+	}
+
+	// On linux/arm64, default CGO_ENABLED=1 builds link runtime/cgo and reload g
+	// from TLS in sigtramp. Re-run with CGO_ENABLED=0 so runtime.sigtramp skips
+	// load_g and directly dereferences R28 (g) on asynchronous signals.
+	if runtime.GOOS == "linux" && isCgoBuild() {
+		cmd := exec.Command("go", "test", "-v", "-run", "^TestArm64PreservesGRegister$", ".")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOAT_TEST_NOCGO=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "CGO_ENABLED=0 subtest failed:\n%s", string(out))
+	}
+
 	asm, err := os.ReadFile("o3.s")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	text := string(asm)
 	start := strings.Index(text, "TEXT ·register_pressure(")
-	assert.NotEqual(t, -1, start)
+	require.NotEqual(t, -1, start)
 	fnAsm := text[start:]
 	if next := strings.Index(fnAsm[1:], "\nTEXT "); next != -1 {
 		fnAsm = fnAsm[:next+1]
 	}
-	gReg := regexp.MustCompile(`\b[xw]28\b`)
-	assert.False(t, gReg.MatchString(fnAsm), "arm64 generated assembly must not use x28/w28 (Go's g register)")
+	gReg := regexp.MustCompile(`\b[xwR]28\b`)
+	assert.False(t, gReg.MatchString(fnAsm), "arm64 generated assembly must not use x28/w28/R28 (Go's g register)")
 }
