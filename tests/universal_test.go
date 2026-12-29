@@ -159,3 +159,9 @@ func TestStackBoolLong(t *testing.T) {
 func TestStackFloatFloat(t *testing.T) {
 	assert.Equal(t, float32(55), stack_float_float(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 }
+
+func TestGCD(t *testing.T) {
+	assert.Equal(t, int64(6), gcd(48, 18))
+	assert.Equal(t, int64(7), gcd(7, 7))
+	assert.Equal(t, int64(1), gcd(17, 31))
+}
