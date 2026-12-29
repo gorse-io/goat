@@ -69,6 +69,8 @@ jobs:
           goat tests/src/o3.c -o tests -O3
           go vet -C ./tests ./...
           go test -C ./tests -v
+      - name: Test CGO_ENABLED=0
+        run: CGO_ENABLED=0 go test -C ./tests -v
 
   macos:
     name: macos-latest
