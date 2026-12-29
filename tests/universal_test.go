@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAdd(t *testing.T) {
@@ -142,13 +143,11 @@ func TestRegisterPressure(t *testing.T) {
 
 	// SIGPROF can interrupt register_pressure while the runtime expects
 	// the g register (R28 on arm64) to hold the current goroutine.
-	if err := pprof.StartCPUProfile(io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, pprof.StartCPUProfile(io.Discard))
 	defer pprof.StopCPUProfile()
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		register_pressure(unsafe.Pointer(&input[0]), 100_000)
+		register_pressure(unsafe.Pointer(&input[0]))
 	}
 }
