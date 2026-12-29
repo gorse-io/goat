@@ -135,17 +135,13 @@ func TestFlightRecorder(t *testing.T) {
 }
 
 func TestRegisterPressure(t *testing.T) {
-	if runtime.GOARCH != "arm64" {
-		t.Skip("Go reserves R28 for the current goroutine on arm64")
-	}
-
 	var input [28]int64
 	for i := range input {
 		input[i] = int64(i + 1)
 	}
 
 	// SIGPROF can interrupt register_pressure while the runtime expects
-	// R28 to hold the current goroutine. Clobbering R28 can crash the process.
+	// the g register (R28 on arm64) to hold the current goroutine.
 	if err := pprof.StartCPUProfile(io.Discard); err != nil {
 		t.Fatal(err)
 	}
