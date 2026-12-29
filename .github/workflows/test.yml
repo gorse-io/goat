@@ -70,7 +70,7 @@ jobs:
           go vet -C ./tests ./...
           go test -C ./tests -v
       - name: Test CGO_ENABLED=0
-        run: CGO_ENABLED=0 go test -C ./tests -v -count=1 ./...
+        run: CGO_ENABLED=0 go test -C ./tests -v
 
   macos:
     name: macos-latest
