@@ -2,8 +2,6 @@
 #include <arm_neon.h>
 #elif defined(__riscv_vector)
 #include <riscv_vector.h>
-#elif defined(__s390x__)
-#include <vecintrin.h>
 #endif
 
 __asm__(
@@ -20,11 +18,7 @@ long add(long a, long b)
 
 void load_constant_pool(long long *output)
 {
-#if defined(__powerpc64__)
-    static const double values[4] __attribute__((section(".rodata.cst32"), aligned(32))) = {
-#else
     static const double values[4] __attribute__((aligned(32))) = {
-#endif
         3.141592653589793,
         4.141592653589793,
         5.141592653589793,
@@ -39,20 +33,6 @@ void load_constant_pool(long long *output)
 
 void load_zero_constant_pool(long long *output)
 {
-#if defined(__powerpc64__)
-    /* Keep each value in a separate section so GCC emits independent TOC references. */
-    static const unsigned char zeros_data[8]
-        __attribute__((section(".rodata.goat_zero"), aligned(8))) = {0};
-    static const unsigned char fills_data[8]
-        __attribute__((section(".rodata.goat_fill"), aligned(8))) = {
-            15, 15, 15, 15, 15, 15, 15, 15,
-        };
-    static const long long marker
-        __attribute__((section(".rodata.goat_value"), aligned(8))) = 16;
-    const volatile unsigned char *zeros = zeros_data;
-    const volatile unsigned char *fills = fills_data;
-    const volatile long long *value = &marker;
-#else
     static const struct __attribute__((aligned(16))) {
         unsigned char zeros[8];
         unsigned char fills[8];
@@ -61,7 +41,6 @@ void load_zero_constant_pool(long long *output)
     const volatile unsigned char *zeros = values.zeros;
     const volatile unsigned char *fills = values.fills;
     const volatile long long *value = &values.value;
-#endif
     output[0] = zeros[0];
     output[1] = fills[0];
     output[2] = *value;

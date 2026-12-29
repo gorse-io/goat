@@ -7,8 +7,6 @@ RUN apt-get update \
         binutils-aarch64-linux-gnu \
         binutils-riscv64-linux-gnu \
         binutils-loongarch64-linux-gnu \
-        binutils-s390x-linux-gnu \
-        binutils-powerpc64le-linux-gnu gcc-powerpc64le-linux-gnu \
     && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
         apt-get install -y --no-install-recommends libc6-dev-i386; \
     fi \
