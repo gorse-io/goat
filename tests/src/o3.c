@@ -52,6 +52,20 @@ long gcd(long a, long b)
     return a;
 }
 
+long early_ret_cbz(const long *p, long n)
+{
+    if (n == 0)
+    {
+        return 42;
+    }
+    volatile long s = 0;
+    for (long i = 0; i < n; i++)
+    {
+        s += p[i];
+    }
+    return s;
+}
+
 long sum_early(long x1, long x2, long x3, long x4, long x5,
                long x6, long x7, long x8, long x9, long x10)
 {

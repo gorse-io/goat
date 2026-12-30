@@ -166,6 +166,12 @@ func TestGCD(t *testing.T) {
 	assert.Equal(t, int64(1), gcd(17, 31))
 }
 
+func TestEarlyRetBranch(t *testing.T) {
+	arr := []int64{10, 20, 30}
+	assert.Equal(t, int64(42), early_ret_cbz(unsafe.Pointer(&arr[0]), 0))
+	assert.Equal(t, int64(60), early_ret_cbz(unsafe.Pointer(&arr[0]), 3))
+}
+
 func TestSumEarly(t *testing.T) {
 	assert.Equal(t, int64(0), sum_early(0, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 	assert.Equal(t, int64(64), sum_early(4, 2, 3, 4, 5, 6, 7, 8, 9, 10))
