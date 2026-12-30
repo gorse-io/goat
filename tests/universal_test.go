@@ -165,3 +165,8 @@ func TestGCD(t *testing.T) {
 	assert.Equal(t, int64(7), gcd(7, 7))
 	assert.Equal(t, int64(1), gcd(17, 31))
 }
+
+func TestSumEarly(t *testing.T) {
+	assert.Equal(t, int64(0), sum_early(0, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+	assert.Equal(t, int64(64), sum_early(4, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+}
